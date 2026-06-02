@@ -167,6 +167,13 @@ func (s *Store) migrate() error {
 			snoozed_until DATETIME
 		)`,
 
+		// Metadata (key-value store for system state)
+		`CREATE TABLE IF NOT EXISTS metadata (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+
 		// Indexes
 		`CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at)`,
@@ -1200,6 +1207,55 @@ func (s *Store) scanFindings(rows *sql.Rows) ([]*Finding, error) {
 		findings = append(findings, f)
 	}
 	return findings, nil
+}
+
+// --- Metadata Operations ---
+
+// GetMeta retrieves a metadata value by key. Returns empty string if not found.
+func (s *Store) GetMeta(key string) string {
+	var value string
+	s.db.QueryRow(`SELECT value FROM metadata WHERE key = ?`, key).Scan(&value)
+	return value
+}
+
+// SetMeta stores a metadata key-value pair (upsert).
+func (s *Store) SetMeta(key, value string) error {
+	_, err := s.db.Exec(`
+		INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+	`, key, value)
+	return err
+}
+
+// --- Embedding Reindex Helpers ---
+
+// FindingsForReindex returns findings that need re-embedding.
+// If onlyNulls is true, only findings with NULL embeddings are returned.
+func (s *Store) FindingsForReindex(onlyNulls bool) ([]*Finding, error) {
+	var query string
+	if onlyNulls {
+		query = `SELECT id, key, content, tags, importance, source, session_id, domain, version, embedding, created_at, updated_at
+			FROM findings WHERE embedding IS NULL ORDER BY updated_at DESC`
+	} else {
+		query = `SELECT id, key, content, tags, importance, source, session_id, domain, version, embedding, created_at, updated_at
+			FROM findings ORDER BY updated_at DESC`
+	}
+	rows, err := s.db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return s.scanFindings(rows)
+}
+
+// UpdateFindingEmbedding updates just the embedding column for a finding.
+func (s *Store) UpdateFindingEmbedding(id string, emb []float32) error {
+	embBytes, err := Float32ArrayToBytes(emb)
+	if err != nil {
+		return fmt.Errorf("serializing embedding: %w", err)
+	}
+	_, err = s.db.Exec(`UPDATE findings SET embedding = ? WHERE id = ?`, embBytes, id)
+	return err
 }
 
 // --- FTS Query Sanitization ---

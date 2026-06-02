@@ -206,7 +206,7 @@ func (s *Server) registerTools() {
 	// agent_evolve
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "agent_evolve",
-		Description: "Manage memory evolution. Operations: status (view stats), run (trigger if thresholds met), force (trigger unconditionally), compact (run full compaction on MEMORY.md).",
+		Description: "Manage memory evolution. Operations: status (view stats), run (trigger if thresholds met), force (trigger unconditionally), compact (run full compaction on MEMORY.md), reindex (re-generate vector embeddings for all findings).",
 	}, wrapObserver(s, "agent_evolve", s.handleEvolve))
 
 	// agent_profile
@@ -477,8 +477,10 @@ func (s *Server) handleEvolve(_ context.Context, _ *mcp.CallToolRequest, input E
 		return s.evolveRun(true)
 	case "compact":
 		return s.evolveCompact()
+	case "reindex":
+		return s.evolveReindex()
 	default:
-		return errorResult(fmt.Sprintf("unknown operation: %s (use status, run, force, or compact)", input.Operation)), nil, nil
+		return errorResult(fmt.Sprintf("unknown operation: %s (use status, run, force, compact, or reindex)", input.Operation)), nil, nil
 	}
 }
 
@@ -529,6 +531,28 @@ func (s *Server) evolveRun(force bool) (*mcp.CallToolResult, any, error) {
 		return textResult("Forced evolution completed successfully."), nil, nil
 	}
 	return textResult("Evolution completed successfully."), nil, nil
+}
+
+func (s *Server) evolveReindex() (*mcp.CallToolResult, any, error) {
+	if s.engine.Reindexer == nil {
+		return errorResult("embedding reindexer is not initialized (vector_search may be disabled or the provider failed to start)"), nil, nil
+	}
+
+	count, err := s.engine.Reindexer.DryRun(true)
+	if err != nil {
+		return errorResult(fmt.Sprintf("checking reindex status: %v", err)), nil, nil
+	}
+
+	if count == 0 {
+		return textResult("All findings already have embeddings. Nothing to reindex."), nil, nil
+	}
+
+	processed, err := s.engine.Reindexer.ReindexAll(true)
+	if err != nil {
+		return errorResult(fmt.Sprintf("reindex failed: %v", err)), nil, nil
+	}
+
+	return textResult(fmt.Sprintf("Reindex completed: %d/%d findings embedded successfully.", processed, count)), nil, nil
 }
 
 func (s *Server) evolveCompact() (*mcp.CallToolResult, any, error) {

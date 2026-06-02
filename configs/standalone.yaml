@@ -17,9 +17,13 @@ memory:
   max_context_chars: 80000
   vector_search:
     enabled: false
-    provider: "ollama"
+    # Provider: "builtin" (default, zero dependencies) or "ollama" (neural, higher quality)
+    provider: "builtin"
+    # Ollama settings (only used when provider is "ollama")
     ollama_url: "http://localhost:11434"
     model_name: "nomic-embed-text"
+    auto_download: true    # auto-download ollama binary if not installed
+    dimensions: 384        # vector dimensions for builtin provider
 
 logging:
   dir: "./tmp"
