@@ -41,10 +41,12 @@ type MemoryConfig struct {
 
 // VectorSearchConfig controls semantic vector search options.
 type VectorSearchConfig struct {
-	Enabled   bool   `mapstructure:"enabled"`
-	Provider  string `mapstructure:"provider"`
-	OllamaURL string `mapstructure:"ollama_url"`
-	ModelName string `mapstructure:"model_name"`
+	Enabled      bool   `mapstructure:"enabled"`
+	Provider     string `mapstructure:"provider"`       // "builtin" (default) or "ollama"
+	OllamaURL    string `mapstructure:"ollama_url"`
+	ModelName    string `mapstructure:"model_name"`
+	AutoDownload bool   `mapstructure:"auto_download"`  // auto-download ollama binary if missing
+	Dimensions   int    `mapstructure:"dimensions"`     // vector dimensions for builtin provider
 }
 
 // LoggingConfig controls log output.
@@ -326,9 +328,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("memory.context_window", 50)
 	v.SetDefault("memory.max_context_chars", 80000)
 	v.SetDefault("memory.vector_search.enabled", false)
-	v.SetDefault("memory.vector_search.provider", "ollama")
+	v.SetDefault("memory.vector_search.provider", "builtin")
 	v.SetDefault("memory.vector_search.ollama_url", "http://localhost:11434")
 	v.SetDefault("memory.vector_search.model_name", "nomic-embed-text")
+	v.SetDefault("memory.vector_search.auto_download", true)
+	v.SetDefault("memory.vector_search.dimensions", 384)
 
 	// Logging
 	v.SetDefault("logging.dir", "./tmp")

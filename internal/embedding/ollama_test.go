@@ -23,7 +23,7 @@ func TestOllamaProvider_Generate(t *testing.T) {
 		t.Skip("Skipping: Ollama is not running on localhost:11434")
 	}
 
-	p, err := NewOllamaProvider("http://localhost:11434", "nomic-embed-text")
+	p, err := NewOllamaProvider("http://localhost:11434", "nomic-embed-text", false)
 	if err != nil {
 		t.Fatalf("NewOllamaProvider: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestOllamaProvider_SemanticSimilarity(t *testing.T) {
 		t.Skip("Skipping: Ollama is not running on localhost:11434")
 	}
 
-	p, err := NewOllamaProvider("http://localhost:11434", "nomic-embed-text")
+	p, err := NewOllamaProvider("http://localhost:11434", "nomic-embed-text", false)
 	if err != nil {
 		t.Fatalf("NewOllamaProvider: %v", err)
 	}

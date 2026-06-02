@@ -27,6 +27,7 @@ type Engine struct {
 	Cfg          *config.Config
 	EvoEngine    *evolution.Engine
 	Observer     *Observer
+	Reindexer    *embedding.Reindexer
 
 	// Extension hooks -- set by callers to inject custom behavior.
 	OnSave        func(key, content, tags string, importance int) // called after each successful save
@@ -44,11 +45,16 @@ func New(cfg *config.Config) (*Engine, error) {
 	}
 
 	// Initialize Embedding Provider
+	var reindexer *embedding.Reindexer
 	embedder, err := embedding.NewProvider(cfg.Memory.VectorSearch)
 	if err != nil {
 		slog.Error("failed to initialize embedding provider", "error", err)
 	} else if embedder != nil {
 		store.SetEmbedder(embedder)
+		providerName := embedding.ProviderName(cfg.Memory.VectorSearch)
+		adapter := newReindexAdapter(store)
+		reindexer = embedding.NewReindexer(adapter, embedder, providerName)
+		reindexer.DetectAndReindex()
 	}
 
 	// Initialize subsystems
@@ -91,6 +97,7 @@ func New(cfg *config.Config) (*Engine, error) {
 		Profiler:     profiler,
 		Cfg:          cfg,
 		EvoEngine:    evoEngine,
+		Reindexer:    reindexer,
 		saveCh:       saveCh,
 	}
 
@@ -111,6 +118,10 @@ func NewObserverOnly(cfg *config.Config) (*Engine, error) {
 	embedder, err := embedding.NewProvider(cfg.Memory.VectorSearch)
 	if err == nil && embedder != nil {
 		store.SetEmbedder(embedder)
+		providerName := embedding.ProviderName(cfg.Memory.VectorSearch)
+		adapter := newReindexAdapter(store)
+		reindexer := embedding.NewReindexer(adapter, embedder, providerName)
+		reindexer.DetectAndReindex()
 	}
 
 	memMgr := NewMemoryManager(store)
