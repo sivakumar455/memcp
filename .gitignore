@@ -1,7 +1,7 @@
 # Binaries
 bin/
 *.exe
-memcp
+/memcp
 
 # Data (auto-created)
 data/
