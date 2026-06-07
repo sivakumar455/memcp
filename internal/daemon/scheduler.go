@@ -122,7 +122,8 @@ func (s *Scheduler) doHousekeeping() {
 	}
 
 	pending, _ := s.taskStore.PendingCount()
-	slog.Debug("Housekeeping tick", "pending_tasks", pending)
+	draftCount, _ := s.taskStore.DraftCount()
+	slog.Debug("Housekeeping tick", "pending_tasks", pending, "drafts_awaiting_review", draftCount)
 }
 
 func (s *Scheduler) runWatcher(ctx context.Context, w Watcher) {
@@ -160,10 +161,10 @@ func (s *Scheduler) pollWatcher(ctx context.Context, w Watcher) {
 	pollCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	slog.Info("Polling watcher", "name", w.Name())
+	slog.Debug("Polling watcher", "name", w.Name())
 	events, err := w.Poll(pollCtx)
 	if err != nil {
-		slog.Error("Watcher poll failed", "name", w.Name(), "error", err)
+		slog.Warn("Watcher poll failed", "name", w.Name(), "error", err)
 		return
 	}
 
@@ -196,6 +197,10 @@ func (s *Scheduler) HandleClassified(ce ClassifiedEvent) {
 	case ActionAutoRun:
 		s.queueTask(ce)
 		s.dispatchToCursorAgent(ce)
+
+	case ActionAutoDraft:
+		s.queueTask(ce)
+		s.dispatchDraft(ce)
 
 	default:
 		s.queueTask(ce)
@@ -240,7 +245,7 @@ func (s *Scheduler) queueTask(ce ClassifiedEvent) {
 		Summary:  ce.Event.Summary,
 		Priority: ce.Priority,
 		Category: ce.Event.Category,
-		Status:   "pending",
+		Status:   StatusPending,
 		RawData:  rawJSON,
 	}
 
@@ -254,30 +259,59 @@ func (s *Scheduler) queueTask(ce ClassifiedEvent) {
 	}
 }
 
+// dispatchDraft sends a task to the CursorAgent to produce a draft plan, then
+// saves the draft on the task for human review.
+func (s *Scheduler) dispatchDraft(ce ClassifiedEvent) {
+	if s.cursorAgent == nil || !s.cursorAgent.Available() {
+		slog.Debug("CursorAgent not available for draft, task stays pending", "source_id", ce.Event.SourceID)
+		return
+	}
+
+	task := s.findQueuedTask(ce.Event.Source, ce.Event.SourceID)
+	if task == nil {
+		return
+	}
+
+	go func(t Task) {
+		slog.Info("CursorAgent drafting plan", "source_id", t.SourceID, "title", t.Title)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+
+		prompt := buildDraftPrompt(t)
+		result, err := s.cursorAgent.Run(ctx, prompt)
+		if err != nil {
+			slog.Error("CursorAgent draft failed", "source_id", t.SourceID, "error", err)
+			return // leave task as pending
+		}
+
+		confidence := estimateConfidence(result)
+		draftCtx := buildDraftContextJSON(t)
+
+		if err := s.taskStore.SaveDraft(t.ID, result, draftCtx, confidence); err != nil {
+			slog.Error("Failed to save draft", "source_id", t.SourceID, "error", err)
+			return
+		}
+
+		slog.Info("Draft saved for review", "source_id", t.SourceID, "confidence", confidence, "draft_len", len(result))
+		sendDesktopNotification("normal", t.SourceID, "Draft ready for review")
+	}(*task)
+}
+
 func (s *Scheduler) dispatchToCursorAgent(ce ClassifiedEvent) {
 	if s.cursorAgent == nil || !s.cursorAgent.Available() {
 		slog.Debug("CursorAgent not available, skipping auto_run", "source_id", ce.Event.SourceID)
 		return
 	}
 
-	tasks, err := s.taskStore.List(TaskFilter{Source: ce.Event.Source, Limit: 1})
-	if err != nil || len(tasks) == 0 {
-		return
-	}
-	var task *Task
-	for i := range tasks {
-		if tasks[i].SourceID == ce.Event.SourceID {
-			task = &tasks[i]
-			break
-		}
-	}
+	task := s.findQueuedTask(ce.Event.Source, ce.Event.SourceID)
 	if task == nil {
 		return
 	}
 
 	go func(t Task) {
 		slog.Info("CursorAgent dispatching task", "source_id", t.SourceID, "title", t.Title)
-		_ = s.taskStore.UpdateStatus(t.ID, "in_progress", "")
+		_ = s.taskStore.UpdateStatus(t.ID, StatusInProgress, "")
 
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
@@ -285,7 +319,7 @@ func (s *Scheduler) dispatchToCursorAgent(ce ClassifiedEvent) {
 		result, err := s.cursorAgent.RunTask(ctx, t)
 		if err != nil {
 			slog.Error("CursorAgent task failed", "source_id", t.SourceID, "error", err)
-			_ = s.taskStore.UpdateStatus(t.ID, "pending", "cursor agent failed: "+err.Error())
+			_ = s.taskStore.UpdateStatus(t.ID, StatusPending, "cursor agent failed: "+err.Error())
 			sendDesktopNotification("high", t.SourceID, "Auto-analysis failed, queued for manual review")
 			return
 		}
@@ -299,10 +333,196 @@ func (s *Scheduler) dispatchToCursorAgent(ce ClassifiedEvent) {
 			_ = s.saveFn(t.SourceID+"-analysis", content, tags, 1)
 		}
 
-		_ = s.taskStore.UpdateStatus(t.ID, "completed", result)
+		_ = s.taskStore.UpdateStatus(t.ID, StatusCompleted, result)
 		sendDesktopNotification("normal", t.SourceID, "Auto-analysis complete")
 		slog.Info("CursorAgent task completed", "source_id", t.SourceID, "result_len", len(result))
 	}(*task)
+}
+
+// ExecuteApproved takes an approved task and executes it via CursorAgent.
+func (s *Scheduler) ExecuteApproved(taskID string) error {
+	if s.cursorAgent == nil || !s.cursorAgent.Available() {
+		return fmt.Errorf("CursorAgent not available")
+	}
+
+	task, err := s.taskStore.Get(taskID)
+	if err != nil || task == nil {
+		return fmt.Errorf("task not found: %s", taskID)
+	}
+	if task.Status != StatusApproved {
+		return fmt.Errorf("task %s is not approved (status: %s)", taskID, task.Status)
+	}
+
+	go func(t Task) {
+		slog.Info("Executing approved task", "id", t.ID, "source_id", t.SourceID)
+		_ = s.taskStore.UpdateStatus(t.ID, StatusInProgress, "")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+
+		// Use the approved draft as the execution prompt
+		prompt := t.DraftContent
+		if prompt == "" {
+			prompt = buildTaskPrompt(t)
+		}
+
+		result, err := s.cursorAgent.Run(ctx, prompt)
+		if err != nil {
+			slog.Error("Approved task execution failed", "id", t.ID, "error", err)
+			_ = s.taskStore.UpdateStatus(t.ID, StatusPending, "execution failed: "+err.Error())
+			sendDesktopNotification("high", t.SourceID, "Task execution failed")
+			return
+		}
+
+		structuredResult := MarshalResult(TaskResult{
+			Summary: result,
+			Steps:   []string{"Executed approved draft plan"},
+		})
+
+		if s.saveFn != nil {
+			tags := t.Source + ",approved_execution"
+			if t.Category != "" {
+				tags += "," + t.Category
+			}
+			_ = s.saveFn(t.SourceID+"-execution", "Approved task executed:\n\n"+result, tags, 1)
+		}
+
+		_ = s.taskStore.UpdateStatus(t.ID, StatusCompleted, structuredResult)
+		sendDesktopNotification("normal", t.SourceID, "Approved task completed")
+		slog.Info("Approved task completed", "id", t.ID, "source_id", t.SourceID)
+	}(*task)
+
+	return nil
+}
+
+// SaveFeedbackToMemory persists approval/rejection feedback as a finding for evolution.
+func (s *Scheduler) SaveFeedbackToMemory(task Task) {
+	if s.saveFn == nil || task.Feedback == "" {
+		return
+	}
+
+	signal := "positive"
+	importance := 1
+	if task.Status == StatusRejected {
+		signal = "negative"
+		importance = 2 // permanent: rejections are important learning signals
+	}
+
+	content := fmt.Sprintf("Feedback on %s task [%s] from %s:\nSignal: %s\nTitle: %s\nFeedback: %s",
+		task.Status, task.SourceID, task.Source, signal, task.Title, task.Feedback)
+
+	if task.DraftContent != "" {
+		summary := task.DraftContent
+		if len(summary) > 500 {
+			summary = summary[:500] + "..."
+		}
+		content += fmt.Sprintf("\nDraft that was %s:\n%s", task.Status, summary)
+	}
+
+	tags := fmt.Sprintf("feedback,%s,%s", signal, task.Source)
+	if task.Category != "" {
+		tags += "," + task.Category
+	}
+
+	key := fmt.Sprintf("feedback-%s-%s", task.SourceID, task.Status)
+	if err := s.saveFn(key, content, tags, importance); err != nil {
+		slog.Error("Failed to save feedback to memory", "source_id", task.SourceID, "error", err)
+	} else {
+		slog.Info("Feedback saved to memory", "source_id", task.SourceID, "signal", signal)
+	}
+}
+
+func (s *Scheduler) findQueuedTask(source, sourceID string) *Task {
+	tasks, err := s.taskStore.List(TaskFilter{Source: source, Limit: 5})
+	if err != nil || len(tasks) == 0 {
+		return nil
+	}
+	for i := range tasks {
+		if tasks[i].SourceID == sourceID {
+			return &tasks[i]
+		}
+	}
+	return nil
+}
+
+func buildDraftPrompt(task Task) string {
+	promptBuildersMu.RLock()
+	fn, ok := promptBuilders[task.Source+":"+task.Category]
+	promptBuildersMu.RUnlock()
+	if ok {
+		return fn(task)
+	}
+
+	var b fmt.Stringer = &draftPromptBuilder{task: task}
+	return b.(fmt.Stringer).String()
+}
+
+type draftPromptBuilder struct{ task Task }
+
+func (d *draftPromptBuilder) String() string {
+	t := d.task
+	s := fmt.Sprintf(`You are drafting a plan for the user to review. Do NOT execute anything yet.
+
+Source: %s
+ID: %s
+Title: %s
+Priority: %s`, t.Source, t.SourceID, t.Title, t.Priority)
+
+	if t.Category != "" {
+		s += fmt.Sprintf("\nCategory: %s", t.Category)
+	}
+	s += fmt.Sprintf("\n\nSummary:\n%s", t.Summary)
+	if t.RawData != "" {
+		s += fmt.Sprintf("\n\nRaw data:\n%s", t.RawData)
+	}
+
+	s += `
+
+Instructions:
+1. Call agent_recall to load relevant memory and prior context.
+2. Analyze the task and formulate a step-by-step plan.
+3. For each step, describe WHAT you would do and WHY.
+4. Rate your confidence (0-100) in the plan's correctness.
+5. Call agent_save to persist any important findings discovered during analysis.
+6. Return ONLY the plan — do not execute any actions.
+
+Format your response as:
+## Plan
+1. [Step description]
+2. [Step description]
+...
+
+## Confidence
+[0-100]
+
+## Rationale
+[Why this approach]`
+
+	return s
+}
+
+func buildDraftContextJSON(task Task) string {
+	ctx := map[string]any{
+		"source":    task.Source,
+		"source_id": task.SourceID,
+		"category":  task.Category,
+		"priority":  task.Priority,
+	}
+	b, _ := json.Marshal(ctx)
+	return string(b)
+}
+
+func estimateConfidence(result string) int {
+	if len(result) < 50 {
+		return 20
+	}
+	if len(result) < 200 {
+		return 40
+	}
+	if len(result) > 1000 {
+		return 75
+	}
+	return 60
 }
 
 func sendDesktopNotification(priority, sourceID, title string) {

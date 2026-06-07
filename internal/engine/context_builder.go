@@ -30,13 +30,15 @@ func NewContextBuilder(store *memory.Store, cfg config.ContextConfig) *ContextBu
 
 // BuildOptions controls what gets included in the context.
 type BuildOptions struct {
-	Query         string
-	SessionID     string
-	PersonaText   string // Tier 0: injected persona (SOUL.md + IDENTITY.md)
-	SkillsText    string // Tier 0: matching skills
-	ProfileText   string // Tier 0: compact user profile
-	PendingTasks  string // Bonus: daemon task summary
-	ContextWindow int    // Max messages to load for history
+	Query           string
+	SessionID       string
+	PersonaText     string // Tier 0: injected persona (SOUL.md + IDENTITY.md)
+	SkillsText      string // Tier 0: matching skills
+	ProfileText     string // Tier 0: compact user profile
+	PendingTasks    string // Bonus: daemon task summary
+	WorkflowText    string // Tier 2.5: matched workflows
+	AntiPatternText string // Tier 2.5: anti-pattern warnings from causal analysis
+	ContextWindow   int    // Max messages to load for history
 }
 
 // Build assembles the full tiered context string.
@@ -70,6 +72,16 @@ func (cb *ContextBuilder) Build(opts BuildOptions) (string, error) {
 	}
 	if tier2 != "" {
 		sections = append(sections, tier2)
+	}
+
+	// --- Tier 2.5: Matched Workflows ---
+	if opts.WorkflowText != "" {
+		sections = append(sections, opts.WorkflowText)
+	}
+
+	// --- Tier 2.5: Anti-Pattern Warnings ---
+	if opts.AntiPatternText != "" {
+		sections = append(sections, opts.AntiPatternText)
 	}
 
 	// --- Tier 3: Conversation History ---

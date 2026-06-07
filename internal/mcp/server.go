@@ -11,8 +11,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sivakumar455/memcp/internal/engine"
+	"github.com/sivakumar455/memcp/internal/evolution/causal"
 	"github.com/sivakumar455/memcp/internal/observation"
 	"github.com/sivakumar455/memcp/internal/skills"
+	"github.com/sivakumar455/memcp/internal/workflow"
 )
 
 // Server wraps the MCP server and engine.
@@ -121,10 +123,20 @@ func (s *Server) RegisterTaskTools() {
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "agent_task_action",
-		Description: "Act on a background task. Actions: start, complete, dismiss, snooze, comment.",
+		Description: "Act on a background task. Actions: start, complete, dismiss, snooze, comment, approve, reject, execute.",
 	}, wrapObserver(s, "agent_task_action", s.handleTaskAction))
 
 	slog.Info("registered task management tools", "count", 2)
+}
+
+// RegisterWorkflowTools registers the agent_workflow MCP tool for workflow teaching.
+func (s *Server) RegisterWorkflowTools() {
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "agent_workflow",
+		Description: "Manage workflows: record from session, teach manually, list, get, replay, update, or delete. Operations: record, teach, list, get, replay, update, delete.",
+	}, wrapObserver(s, "agent_workflow", s.handleWorkflow))
+
+	slog.Info("registered workflow tools", "count", 1)
 }
 
 // Run starts the MCP server over stdio.
@@ -292,9 +304,32 @@ type TasksInput struct {
 // TaskActionInput is the input for agent_task_action.
 type TaskActionInput struct {
 	ID             string `json:"id" jsonschema:"Task ID or source_id"`
-	Action         string `json:"action" jsonschema:"Action: start, complete, dismiss, snooze, or comment"`
+	Action         string `json:"action" jsonschema:"Action: start, complete, dismiss, snooze, comment, approve, reject, or execute"`
 	Result         string `json:"result,omitempty" jsonschema:"Result text or comment text (for complete/comment)"`
+	Feedback       string `json:"feedback,omitempty" jsonschema:"Feedback text (required for reject, optional for approve)"`
 	SnoozeMinutes  int    `json:"snooze_minutes,omitempty" jsonschema:"Minutes to snooze (default 60)"`
+}
+
+// WorkflowInput is the input for agent_workflow.
+type WorkflowInput struct {
+	Operation      string `json:"operation" jsonschema:"Operation: record, teach, list, get, replay, update, or delete"`
+	Name           string `json:"name,omitempty" jsonschema:"Workflow name"`
+	Session        string `json:"session,omitempty" jsonschema:"Session name/ID (for record)"`
+	Domain         string `json:"domain,omitempty" jsonschema:"Domain/category filter"`
+	Description    string `json:"description,omitempty" jsonschema:"Workflow description"`
+	TriggerPattern string `json:"trigger_pattern,omitempty" jsonschema:"Regex trigger for auto-matching on recall"`
+	Tags           string `json:"tags,omitempty" jsonschema:"Comma-separated tags"`
+	Steps          string `json:"steps,omitempty" jsonschema:"JSON array of step objects (for teach)"`
+	StepNum        int    `json:"step,omitempty" jsonschema:"Step number to update (for update, 1-based)"`
+	StepAction     string `json:"step_action,omitempty" jsonschema:"New action description (for update)"`
+	StepToolCall   string `json:"step_tool_call,omitempty" jsonschema:"New tool call (for update)"`
+	StepArgs       string `json:"step_args,omitempty" jsonschema:"New args template (for update)"`
+	StepNotes      string `json:"step_notes,omitempty" jsonschema:"New notes (for update)"`
+	Env            string `json:"env,omitempty" jsonschema:"Environment for replay"`
+	Namespace      string `json:"namespace,omitempty" jsonschema:"Namespace for replay"`
+	Params         string `json:"params,omitempty" jsonschema:"JSON object of additional replay variables"`
+	DryRun         bool   `json:"dry_run,omitempty" jsonschema:"If true, show what would happen without executing"`
+	LastN          int    `json:"last_n,omitempty" jsonschema:"How many recent tool calls to record (default 50)"`
 }
 
 // SkillInput is the input for agent_skill.
@@ -479,8 +514,16 @@ func (s *Server) handleEvolve(_ context.Context, _ *mcp.CallToolRequest, input E
 		return s.evolveCompact()
 	case "reindex":
 		return s.evolveReindex()
+	case "causal":
+		return s.evolveCausal()
+	case "diff":
+		return s.evolveDiff()
+	case "confidence":
+		return s.evolveConfidence()
+	case "anti_patterns":
+		return s.evolveAntiPatterns()
 	default:
-		return errorResult(fmt.Sprintf("unknown operation: %s (use status, run, force, compact, or reindex)", input.Operation)), nil, nil
+		return errorResult(fmt.Sprintf("unknown operation: %s (use status, run, force, compact, reindex, causal, diff, confidence, or anti_patterns)", input.Operation)), nil, nil
 	}
 }
 
@@ -503,6 +546,16 @@ func (s *Server) evolveStatus() (*mcp.CallToolResult, any, error) {
 		sb.WriteString(fmt.Sprintf("- Last Evolution: %s\n", lastEvo.Format("2006-01-02 15:04:05")))
 	} else {
 		sb.WriteString("- Last Evolution: never\n")
+	}
+
+	// Causal pattern stats
+	if s.engine.EvoEngine != nil && s.engine.EvoEngine.CausalStore != nil {
+		causalCount, _ := s.engine.EvoEngine.CausalStore.Count()
+		antiCount, _ := s.engine.EvoEngine.CausalStore.CountByType(causal.PatternAnti)
+		ifThenCount, _ := s.engine.EvoEngine.CausalStore.CountByType(causal.PatternIfThen)
+		resCount, _ := s.engine.EvoEngine.CausalStore.CountByType(causal.PatternResolution)
+		sb.WriteString(fmt.Sprintf("- Causal Patterns: %d (if-then: %d, resolution: %d, anti: %d)\n",
+			causalCount, ifThenCount, resCount, antiCount))
 	}
 
 	// Recent evolutions
@@ -564,6 +617,105 @@ func (s *Server) evolveCompact() (*mcp.CallToolResult, any, error) {
 		return errorResult(fmt.Sprintf("compaction failed: %v", err)), nil, nil
 	}
 	return textResult("Full compaction of MEMORY.md completed successfully."), nil, nil
+}
+
+func (s *Server) evolveCausal() (*mcp.CallToolResult, any, error) {
+	if s.engine.EvoEngine == nil || s.engine.EvoEngine.CausalExt == nil {
+		return errorResult("causal extractor is not initialized"), nil, nil
+	}
+
+	count, err := s.engine.EvoEngine.CausalExt.ExtractAll()
+	if err != nil {
+		return errorResult(fmt.Sprintf("causal extraction failed: %v", err)), nil, nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Extracted/updated %d causal patterns.\n\n", count))
+
+	patterns, _ := s.engine.EvoEngine.CausalStore.ListAll(20)
+	if len(patterns) > 0 {
+		sb.WriteString("### Top Causal Patterns\n\n")
+		for _, p := range patterns {
+			sb.WriteString(fmt.Sprintf("- [%s] **%s** (%.0f%% confidence, %d times)\n  When: %s\n  Then: %s\n\n",
+				p.Type, p.ConfidenceLabel(), p.Confidence*100, p.Occurrences,
+				truncate(p.Condition, 120), truncate(p.Outcome, 120)))
+		}
+	}
+
+	return textResult(sb.String()), nil, nil
+}
+
+func (s *Server) evolveDiff() (*mcp.CallToolResult, any, error) {
+	if s.engine.EvoEngine == nil || s.engine.EvoEngine.DiffStore == nil {
+		return errorResult("diff store is not initialized"), nil, nil
+	}
+
+	diff, err := s.engine.EvoEngine.DiffStore.LatestDiff()
+	if err != nil {
+		return textResult("No evolution diff available yet (need at least 2 evolution cycles)."), nil, nil
+	}
+
+	return textResult(causal.FormatDiff(diff)), nil, nil
+}
+
+func (s *Server) evolveConfidence() (*mcp.CallToolResult, any, error) {
+	if s.engine.EvoEngine == nil || s.engine.EvoEngine.Confidence == nil {
+		return errorResult("confidence engine is not initialized"), nil, nil
+	}
+
+	scores, err := s.engine.EvoEngine.Confidence.CalculateDomainConfidence()
+	if err != nil {
+		return errorResult(fmt.Sprintf("confidence calculation failed: %v", err)), nil, nil
+	}
+
+	if len(scores) == 0 {
+		return textResult("No domain confidence data available yet. Save more findings to build confidence scores."), nil, nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString("## Domain Confidence Scores\n\n")
+	sb.WriteString("| Domain | Score | Action | Findings | Approval | Workflow |\n")
+	sb.WriteString("|--------|-------|--------|----------|----------|----------|\n")
+	for _, s := range scores {
+		sb.WriteString(fmt.Sprintf("| %s | %.0f%% | %s | %d | %.0f%% | %.0f%% |\n",
+			s.Domain, s.CompositeScore*100, s.RecommendedAction,
+			s.FindingsCount, s.FeedbackRatio*100, s.WorkflowSuccess*100))
+	}
+	sb.WriteString("\n**Action guide:** autonomous = proceed without asking, suggest = recommend then proceed, ask_first = always ask user\n")
+
+	return textResult(sb.String()), nil, nil
+}
+
+func (s *Server) evolveAntiPatterns() (*mcp.CallToolResult, any, error) {
+	if s.engine.EvoEngine == nil || s.engine.EvoEngine.CausalStore == nil {
+		return errorResult("causal store is not initialized"), nil, nil
+	}
+
+	antiPatterns, err := s.engine.EvoEngine.CausalStore.ListByType(causal.PatternAnti, 30)
+	if err != nil {
+		return errorResult(fmt.Sprintf("listing anti-patterns failed: %v", err)), nil, nil
+	}
+
+	if len(antiPatterns) == 0 {
+		return textResult("No anti-patterns recorded yet. They are extracted from rejected task feedback and workflow failures."), nil, nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString("## Known Anti-Patterns (Things That Don't Work)\n\n")
+	for _, ap := range antiPatterns {
+		sb.WriteString(fmt.Sprintf("- **%s** → %s\n  Domain: %s | Confidence: %.0f%% | Seen: %d times\n\n",
+			truncate(ap.Condition, 120), truncate(ap.Outcome, 120),
+			ap.Domain, ap.Confidence*100, ap.Occurrences))
+	}
+
+	return textResult(sb.String()), nil, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-3] + "..."
 }
 
 // --- agent_profile ---
@@ -816,15 +968,61 @@ func (s *Server) handleTaskAction(_ context.Context, _ *mcp.CallToolRequest, inp
 		until := time.Now().Add(time.Duration(minutes) * time.Minute)
 		err = s.engine.Store.SnoozeDaemonTask(task.ID, until)
 	case "comment":
-		// Append comment to action_result
 		existing := task.ActionResult
 		if existing != "" {
 			existing += "\n"
 		}
 		existing += fmt.Sprintf("[%s] %s", time.Now().Format("2006-01-02 15:04"), input.Result)
 		err = s.engine.Store.UpdateDaemonTaskStatus(task.ID, task.Status, existing)
+
+	case "approve":
+		feedback := input.Feedback
+		if feedback == "" {
+			feedback = input.Result
+		}
+		err = s.engine.Store.ApproveDaemonTask(task.ID, feedback)
+		if err == nil {
+			// Save positive feedback to memory for evolution
+			_, saveErr := s.engine.MemMgr.SaveExplicit(
+				fmt.Sprintf("feedback-%s-approved", task.SourceID),
+				fmt.Sprintf("Approved draft for task [%s] %s.\nFeedback: %s", task.SourceID, task.Title, feedback),
+				"feedback,positive,"+task.Source, 1, "", "agent", "task_action",
+			)
+			if saveErr != nil {
+				slog.Warn("failed to save approval feedback", "error", saveErr)
+			}
+		}
+	case "reject":
+		feedback := input.Feedback
+		if feedback == "" {
+			feedback = input.Result
+		}
+		if feedback == "" {
+			return errorResult("feedback is required when rejecting a draft"), nil, nil
+		}
+		err = s.engine.Store.RejectDaemonTask(task.ID, feedback)
+		if err == nil {
+			// Save negative feedback to memory (permanent importance for learning)
+			_, saveErr := s.engine.MemMgr.SaveExplicit(
+				fmt.Sprintf("feedback-%s-rejected", task.SourceID),
+				fmt.Sprintf("Rejected draft for task [%s] %s.\nFeedback: %s", task.SourceID, task.Title, feedback),
+				"feedback,negative,"+task.Source, 2, "", "agent", "task_action",
+			)
+			if saveErr != nil {
+				slog.Warn("failed to save rejection feedback", "error", saveErr)
+			}
+		}
+	case "execute":
+		if task.Status != "approved" {
+			return errorResult(fmt.Sprintf("task must be in 'approved' status to execute (current: %s)", task.Status)), nil, nil
+		}
+		err = s.engine.Store.UpdateDaemonTaskStatus(task.ID, "in_progress", "execution started via agent_task_action")
+		if err == nil {
+			return textResult(fmt.Sprintf("Task %s (%s) moved to in_progress for execution. The daemon will handle execution.", task.Title, task.ID[:8])), nil, nil
+		}
+
 	default:
-		return errorResult(fmt.Sprintf("unknown action: %s (use start, complete, dismiss, snooze, or comment)", input.Action)), nil, nil
+		return errorResult(fmt.Sprintf("unknown action: %s (use start, complete, dismiss, snooze, comment, approve, reject, or execute)", input.Action)), nil, nil
 	}
 
 	if err != nil {
@@ -1001,5 +1199,297 @@ func (s *Server) skillMerge(source, target string) (*mcp.CallToolResult, any, er
 	}
 
 	return textResult(fmt.Sprintf("Merged patterns from %q into %q", source, target)), nil, nil
+}
+
+// --- agent_workflow ---
+
+func (s *Server) handleWorkflow(_ context.Context, _ *mcp.CallToolRequest, input WorkflowInput) (*mcp.CallToolResult, any, error) {
+	if s.engine.Workflows == nil {
+		return errorResult("workflow system not initialized"), nil, nil
+	}
+
+	switch input.Operation {
+	case "record":
+		return s.workflowRecord(input)
+	case "teach":
+		return s.workflowTeach(input)
+	case "list":
+		return s.workflowList(input)
+	case "get":
+		return s.workflowGet(input)
+	case "replay":
+		return s.workflowReplay(input)
+	case "update":
+		return s.workflowUpdate(input)
+	case "delete":
+		return s.workflowDelete(input)
+	default:
+		return errorResult(fmt.Sprintf("unknown operation: %s (use record, teach, list, get, replay, update, or delete)", input.Operation)), nil, nil
+	}
+}
+
+func (s *Server) workflowRecord(input WorkflowInput) (*mcp.CallToolResult, any, error) {
+	if input.Name == "" {
+		return errorResult("name is required for record"), nil, nil
+	}
+
+	sessionID := input.Session
+	if sessionID == "" || sessionID == "current" {
+		sess, err := s.engine.Sessions.Current()
+		if err != nil {
+			return errorResult("no active session; specify session name/ID"), nil, nil
+		}
+		sessionID = sess.ID
+	} else {
+		sess, err := s.engine.Sessions.Switch(sessionID)
+		if err != nil {
+			return errorResult(fmt.Sprintf("session not found: %s", input.Session)), nil, nil
+		}
+		sessionID = sess.ID
+	}
+
+	wf, steps, err := s.engine.WfRecorder.RecordFromSession(
+		input.Name, sessionID, input.Domain, input.Description, input.Tags, input.LastN,
+	)
+	if err != nil {
+		return errorResult(fmt.Sprintf("recording workflow: %v", err)), nil, nil
+	}
+
+	summary := workflow.FormatWorkflowSummary(*wf, steps)
+	return textResult(fmt.Sprintf("Workflow recorded successfully!\n\n%s", summary)), nil, nil
+}
+
+func (s *Server) workflowTeach(input WorkflowInput) (*mcp.CallToolResult, any, error) {
+	if input.Name == "" {
+		return errorResult("name is required for teach"), nil, nil
+	}
+	if input.Steps == "" {
+		return errorResult("steps JSON array is required for teach"), nil, nil
+	}
+
+	var rawSteps []workflow.StepInput
+	if err := json.Unmarshal([]byte(input.Steps), &rawSteps); err != nil {
+		return errorResult(fmt.Sprintf("invalid steps JSON: %v", err)), nil, nil
+	}
+	if len(rawSteps) == 0 {
+		return errorResult("at least one step is required"), nil, nil
+	}
+
+	wf, steps, err := s.engine.WfRecorder.TeachWorkflow(
+		input.Name, input.Domain, input.Description, input.TriggerPattern, input.Tags, rawSteps,
+	)
+	if err != nil {
+		return errorResult(fmt.Sprintf("teaching workflow: %v", err)), nil, nil
+	}
+
+	summary := workflow.FormatWorkflowSummary(*wf, steps)
+	return textResult(fmt.Sprintf("Workflow taught successfully!\n\n%s", summary)), nil, nil
+}
+
+func (s *Server) workflowList(input WorkflowInput) (*mcp.CallToolResult, any, error) {
+	wfs, err := s.engine.Workflows.ListWorkflows(input.Domain, 50)
+	if err != nil {
+		return errorResult(fmt.Sprintf("listing workflows: %v", err)), nil, nil
+	}
+
+	if len(wfs) == 0 {
+		domain := input.Domain
+		if domain == "" {
+			domain = "all"
+		}
+		return textResult(fmt.Sprintf("No workflows found (domain: %s). Create one with agent_workflow(operation=\"record\") or agent_workflow(operation=\"teach\")", domain)), nil, nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Found %d workflows:\n\n", len(wfs)))
+	for _, wf := range wfs {
+		rate := "untested"
+		if r := wf.SuccessRate(); r >= 0 {
+			rate = fmt.Sprintf("%.0f%% success", r)
+		}
+		sb.WriteString(fmt.Sprintf("- **%s** (v%d, %s) [%s]", wf.Name, wf.Version, rate, wf.Domain))
+		if wf.Tags != "" {
+			sb.WriteString(fmt.Sprintf(" tags: %s", wf.Tags))
+		}
+		if wf.Description != "" {
+			sb.WriteString(fmt.Sprintf("\n  %s", wf.Description))
+		}
+		sb.WriteString("\n")
+	}
+	return textResult(sb.String()), nil, nil
+}
+
+func (s *Server) workflowGet(input WorkflowInput) (*mcp.CallToolResult, any, error) {
+	if input.Name == "" {
+		return errorResult("name is required for get"), nil, nil
+	}
+
+	wf, err := s.engine.Workflows.GetWorkflow(input.Name)
+	if err != nil || wf == nil {
+		return errorResult(fmt.Sprintf("workflow %q not found", input.Name)), nil, nil
+	}
+
+	steps, err := s.engine.Workflows.GetSteps(wf.ID)
+	if err != nil {
+		return errorResult(fmt.Sprintf("loading steps: %v", err)), nil, nil
+	}
+
+	summary := workflow.FormatWorkflowSummary(*wf, steps)
+
+	// Include recent executions
+	execs, _ := s.engine.Workflows.ListExecutions(wf.ID, 5)
+	if len(execs) > 0 {
+		summary += fmt.Sprintf("\nRecent Executions (%d):\n", len(execs))
+		for _, ex := range execs {
+			summary += fmt.Sprintf("  - %s: %s (%d/%d steps) %s\n",
+				ex.StartedAt.Format("2006-01-02 15:04"), ex.Outcome, ex.StepsCompleted, ex.TotalSteps, ex.Notes)
+		}
+	}
+
+	return textResult(summary), nil, nil
+}
+
+func (s *Server) workflowReplay(input WorkflowInput) (*mcp.CallToolResult, any, error) {
+	if input.Name == "" {
+		return errorResult("name is required for replay"), nil, nil
+	}
+
+	wf, err := s.engine.Workflows.GetWorkflow(input.Name)
+	if err != nil || wf == nil {
+		return errorResult(fmt.Sprintf("workflow %q not found", input.Name)), nil, nil
+	}
+
+	steps, err := s.engine.Workflows.GetSteps(wf.ID)
+	if err != nil {
+		return errorResult(fmt.Sprintf("loading steps: %v", err)), nil, nil
+	}
+
+	params := workflow.ReplayParams{
+		Env:       input.Env,
+		Namespace: input.Namespace,
+		DryRun:    input.DryRun,
+	}
+	if input.Params != "" {
+		json.Unmarshal([]byte(input.Params), &params.Variables)
+	}
+
+	if input.DryRun {
+		result, err := s.engine.WfReplay.Replay(*wf, steps, params, nil)
+		if err != nil {
+			return errorResult(fmt.Sprintf("dry run failed: %v", err)), nil, nil
+		}
+		return textResult(formatReplayResult(result)), nil, nil
+	}
+
+	// For real execution, return the plan and instructions
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Workflow %q ready for replay (%d steps)\n\n", wf.Name, len(steps)))
+	sb.WriteString("Parameters:\n")
+	sb.WriteString(fmt.Sprintf("  env: %s\n", params.Env))
+	sb.WriteString(fmt.Sprintf("  namespace: %s\n", params.Namespace))
+	if len(params.Variables) > 0 {
+		for k, v := range params.Variables {
+			sb.WriteString(fmt.Sprintf("  %s: %s\n", k, v))
+		}
+	}
+	sb.WriteString("\nSteps to execute:\n")
+	for _, st := range steps {
+		args := workflow.SubstituteVarsPublic(st.ArgsTemplate, params)
+		sb.WriteString(fmt.Sprintf("  %d. %s", st.StepOrder, st.Action))
+		if st.ToolCall != "" {
+			sb.WriteString(fmt.Sprintf(" → %s(%s)", st.ToolCall, args))
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\nExecute each step in order, following on_success/on_failure branches.")
+	return textResult(sb.String()), nil, nil
+}
+
+func (s *Server) workflowUpdate(input WorkflowInput) (*mcp.CallToolResult, any, error) {
+	if input.Name == "" {
+		return errorResult("name is required for update"), nil, nil
+	}
+
+	wf, err := s.engine.Workflows.GetWorkflow(input.Name)
+	if err != nil || wf == nil {
+		return errorResult(fmt.Sprintf("workflow %q not found", input.Name)), nil, nil
+	}
+
+	// Update workflow metadata if provided
+	if input.Description != "" || input.Domain != "" || input.Tags != "" || input.TriggerPattern != "" {
+		if input.Description != "" {
+			wf.Description = input.Description
+		}
+		if input.Domain != "" {
+			wf.Domain = input.Domain
+		}
+		if input.Tags != "" {
+			wf.Tags = input.Tags
+		}
+		if input.TriggerPattern != "" {
+			wf.TriggerPattern = input.TriggerPattern
+		}
+		if err := s.engine.Workflows.UpdateWorkflow(*wf); err != nil {
+			return errorResult(fmt.Sprintf("updating workflow: %v", err)), nil, nil
+		}
+	}
+
+	// Update a specific step if step number is provided
+	if input.StepNum > 0 {
+		steps, err := s.engine.Workflows.GetSteps(wf.ID)
+		if err != nil {
+			return errorResult(fmt.Sprintf("loading steps: %v", err)), nil, nil
+		}
+		idx := input.StepNum - 1
+		if idx < 0 || idx >= len(steps) {
+			return errorResult(fmt.Sprintf("step %d out of range (1-%d)", input.StepNum, len(steps))), nil, nil
+		}
+		st := steps[idx]
+		if input.StepAction != "" {
+			st.Action = input.StepAction
+		}
+		if input.StepToolCall != "" {
+			st.ToolCall = input.StepToolCall
+		}
+		if input.StepArgs != "" {
+			st.ArgsTemplate = input.StepArgs
+		}
+		if input.StepNotes != "" {
+			st.Notes = input.StepNotes
+		}
+		if err := s.engine.Workflows.UpdateStep(st); err != nil {
+			return errorResult(fmt.Sprintf("updating step: %v", err)), nil, nil
+		}
+	}
+
+	return textResult(fmt.Sprintf("Workflow %q updated (now v%d)", input.Name, wf.Version+1)), nil, nil
+}
+
+func (s *Server) workflowDelete(input WorkflowInput) (*mcp.CallToolResult, any, error) {
+	if input.Name == "" {
+		return errorResult("name is required for delete"), nil, nil
+	}
+
+	if err := s.engine.Workflows.DeleteWorkflow(input.Name); err != nil {
+		return errorResult(fmt.Sprintf("deleting workflow: %v", err)), nil, nil
+	}
+	return textResult(fmt.Sprintf("Workflow %q deleted", input.Name)), nil, nil
+}
+
+func formatReplayResult(r *workflow.ReplayResult) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Replay of %q: %s (%d/%d steps)\n", r.WorkflowName, r.Outcome, r.StepsCompleted, r.TotalSteps))
+	if r.Notes != "" {
+		sb.WriteString(fmt.Sprintf("Notes: %s\n", r.Notes))
+	}
+	sb.WriteString("\nStep Results:\n")
+	for _, sr := range r.StepResults {
+		sb.WriteString(fmt.Sprintf("  %d. [%s] %s", sr.StepOrder, sr.Status, sr.Result))
+		if sr.ElapsedMs > 0 {
+			sb.WriteString(fmt.Sprintf(" (%dms)", sr.ElapsedMs))
+		}
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }
 

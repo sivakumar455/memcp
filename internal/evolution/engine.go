@@ -11,6 +11,7 @@ import (
 
 	"github.com/sivakumar455/memcp/internal/common"
 	"github.com/sivakumar455/memcp/internal/config"
+	"github.com/sivakumar455/memcp/internal/evolution/causal"
 	"github.com/sivakumar455/memcp/internal/memory"
 	"github.com/sivakumar455/memcp/internal/persona"
 	"github.com/sivakumar455/memcp/internal/skills"
@@ -26,6 +27,11 @@ type Engine struct {
 	compactor    *Compactor
 	skillEvolver *skills.Evolver
 	cfg          config.EvolutionConfig
+
+	CausalStore  *causal.Store
+	CausalExt    *causal.Extractor
+	Confidence   *causal.ConfidenceEngine
+	DiffStore    *causal.DiffStore
 	
 	saveCh    <-chan struct{}
 	
@@ -39,12 +45,22 @@ type Engine struct {
 // NewEngine creates a new Evolution Engine.
 func NewEngine(cfg config.EvolutionConfig, store *memory.Store, persona *persona.Loader, saveCh <-chan struct{}, skillEvolver *skills.Evolver) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
+
+	cs := causal.NewStore(store.DB())
+	ext := causal.NewExtractor(cs, store)
+	conf := causal.NewConfidenceEngine(cs, store)
+	ds := causal.NewDiffStore(store.DB())
+
 	return &Engine{
 		store:        store,
 		persona:      persona,
 		compactor:    NewCompactor(store, persona),
 		skillEvolver: skillEvolver,
 		cfg:          cfg,
+		CausalStore:  cs,
+		CausalExt:    ext,
+		Confidence:   conf,
+		DiffStore:    ds,
 		saveCh:       saveCh,
 		ctx:          ctx,
 		cancel:       cancel,
@@ -166,7 +182,16 @@ func (e *Engine) runWithThreshold(checkThresholds bool) error {
 		changes = append(changes, "compacted MEMORY.md")
 	}
 
-	// 2. Extract patterns to update IDENTITY.md
+	// 2. Extract causal patterns from findings
+	if e.CausalExt != nil {
+		if extracted, err := e.CausalExt.ExtractAll(); err != nil {
+			slog.Error("causal extraction error", "error", err)
+		} else if extracted > 0 {
+			changes = append(changes, fmt.Sprintf("extracted %d causal patterns", extracted))
+		}
+	}
+
+	// 2.5. Update IDENTITY.md patterns (includes feedback signals + causal knowledge)
 	if err := e.updateIdentityPatterns(); err != nil {
 		return fmt.Errorf("updating IDENTITY.md patterns: %w", err)
 	}
@@ -188,6 +213,14 @@ func (e *Engine) runWithThreshold(checkThresholds bool) error {
 
 	// Record in audit trail with actual data
 	e.recordEvolution(findingsCount, strings.Join(changes, "; "))
+
+	// Take evolution snapshot for diff view
+	if e.DiffStore != nil && e.CausalStore != nil {
+		findings, _ := e.store.ListFindings(1000, 0)
+		topics := causal.ExtractWeightedTopics(findings, 15, 30)
+		scores, _ := e.Confidence.CalculateDomainConfidence()
+		e.DiffStore.TakeSnapshot(e.CausalStore, topics, scores, strings.Join(changes, "; "))
+	}
 
 	return nil
 }
@@ -246,19 +279,106 @@ func (e *Engine) updateIdentityPatterns() error {
 		sb.WriteString("\n")
 	}
 
+	// Feedback Signals (approval/rejection patterns)
+	var approvalInsights []string
+	var rejectionInsights []string
+	for _, f := range findings {
+		if !strings.Contains(f.Tags, "feedback") {
+			continue
+		}
+		firstLine := strings.Split(f.Content, "\n")[0]
+		if len(firstLine) > 200 {
+			firstLine = firstLine[:197] + "..."
+		}
+		if strings.Contains(f.Tags, "positive") {
+			approvalInsights = append(approvalInsights, fmt.Sprintf("- %s", firstLine))
+		} else if strings.Contains(f.Tags, "negative") {
+			rejectionInsights = append(rejectionInsights, fmt.Sprintf("- %s", firstLine))
+		}
+	}
+
+	if len(rejectionInsights) > 0 {
+		sb.WriteString("### Learned from Rejections (Avoid These Patterns)\n")
+		for i, r := range rejectionInsights {
+			if i >= 10 {
+				break
+			}
+			sb.WriteString(r + "\n")
+		}
+		sb.WriteString("\n")
+	}
+
+	if len(approvalInsights) > 0 {
+		sb.WriteString("### Confirmed Good Patterns (From Approvals)\n")
+		for i, a := range approvalInsights {
+			if i >= 10 {
+				break
+			}
+			sb.WriteString(a + "\n")
+		}
+		sb.WriteString("\n")
+	}
+
 	// Extracted Core Insights
 	if len(insights) > 0 {
 		sb.WriteString("### Core Insights (Permanent Knowledge)\n")
 		for i, insight := range insights {
 			if i >= maxPatterns {
-				break // capping insights length
+				break
 			}
 			sb.WriteString(insight + "\n")
 		}
 		sb.WriteString("\n")
 	}
 
-	if len(topics) == 0 && len(insights) == 0 {
+	// Causal Knowledge section (if-then, resolution patterns)
+	if e.CausalStore != nil {
+		causalPatterns, _ := e.CausalStore.ListAll(30)
+		causalSection := causal.FormatForIdentity(causalPatterns)
+		if causalSection != "" {
+			sb.WriteString(causalSection)
+		}
+
+		// Anti-patterns as warnings
+		antiPatterns, _ := e.CausalStore.ListByType(causal.PatternAnti, 10)
+		if len(antiPatterns) > 0 {
+			sb.WriteString("### Known Anti-Patterns (Avoid)\n")
+			for i, ap := range antiPatterns {
+				if i >= 10 {
+					break
+				}
+				sb.WriteString(fmt.Sprintf("- %s → %s\n", ap.Condition, ap.Outcome))
+			}
+			sb.WriteString("\n")
+		}
+	}
+
+	// TF-IDF weighted topics (replacing simple tag counting for deep evolution)
+	weightedTopics := causal.ExtractWeightedTopics(findings, 15, 30)
+	if len(weightedTopics) > 0 {
+		sb.WriteString(causal.FormatWeightedTopicsForIdentity(weightedTopics))
+	}
+
+	// Cross-domain patterns
+	crossDomain := causal.CrossDomainPatterns(findings, 2)
+	if len(crossDomain) > 0 {
+		sb.WriteString(causal.FormatCrossDomainForIdentity(crossDomain))
+	}
+
+	// Confidence scores
+	if e.Confidence != nil {
+		scores, _ := e.Confidence.CalculateDomainConfidence()
+		if len(scores) > 0 {
+			sb.WriteString("### Domain Confidence\n")
+			for _, s := range scores {
+				sb.WriteString(fmt.Sprintf("- **%s**: %.0f%% confidence → %s (%d findings)\n",
+					s.Domain, s.CompositeScore*100, s.RecommendedAction, s.FindingsCount))
+			}
+			sb.WriteString("\n")
+		}
+	}
+
+	if len(topics) == 0 && len(insights) == 0 && len(approvalInsights) == 0 && len(rejectionInsights) == 0 {
 		sb.WriteString("(No recurring patterns or core insights learned yet.)\n")
 	}
 

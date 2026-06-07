@@ -80,6 +80,7 @@ func (e *Evolver) EvolveSkill(skill *Skill) error {
 func (e *Evolver) extractPatterns(findings []*memory.Finding) string {
 	tagCounts := make(map[string]int)
 	wordCounts := make(map[string]int)
+	var antiPatterns []string
 
 	for _, f := range findings {
 		// Count tags
@@ -101,6 +102,15 @@ func (e *Evolver) extractPatterns(findings []*memory.Finding) string {
 			if !evolverStopWords[w] && len(w) > 2 {
 				wordCounts[w]++
 			}
+		}
+
+		// Collect anti-patterns (negative feedback tagged findings)
+		if hasTag(f.Tags, "feedback") && hasTag(f.Tags, "negative") {
+			firstLine := strings.Split(f.Content, "\n")[0]
+			if len(firstLine) > 200 {
+				firstLine = firstLine[:197] + "..."
+			}
+			antiPatterns = append(antiPatterns, firstLine)
 		}
 	}
 
@@ -133,11 +143,32 @@ func (e *Evolver) extractPatterns(findings []*memory.Finding) string {
 		sb.WriteString("\n")
 	}
 
-	if len(topics) == 0 && len(keywords) == 0 {
+	// Anti-patterns section
+	if len(antiPatterns) > 0 {
+		sb.WriteString("### Anti-Patterns (Avoid These)\n\n")
+		for i, ap := range antiPatterns {
+			if i >= 10 {
+				break
+			}
+			sb.WriteString(fmt.Sprintf("- %s\n", ap))
+		}
+		sb.WriteString("\n")
+	}
+
+	if len(topics) == 0 && len(keywords) == 0 && len(antiPatterns) == 0 {
 		sb.WriteString("(No domain-specific patterns learned yet.)\n")
 	}
 
 	return sb.String()
+}
+
+func hasTag(tags, needle string) bool {
+	for _, t := range strings.Split(tags, ",") {
+		if strings.TrimSpace(t) == needle {
+			return true
+		}
+	}
+	return false
 }
 
 // SkillEvolveResult holds the outcome of a single skill evolution.

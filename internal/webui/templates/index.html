@@ -5,29 +5,169 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>memcp dashboard</title>
     <script src="https://unpkg.com/htmx.org@1.9.11"></script>
+    <script defer src="https://unpkg.com/alpinejs@3.13.5/dist/cdn.min.js"></script>
     <link rel="stylesheet" href="/static/style.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 </head>
-<body>
-    <header class="app-header">
-        <div class="logo">
-            <span class="logo-icon">🧠</span> memcp dashboard
-        </div>
-        <div class="status-indicator">
-            <span class="pulse"></span> Live
-        </div>
-    </header>
+<body x-data="{ currentTab: 'overview', sidebarOpen: true }">
 
-    <!-- 
-      The main content grid. 
-      We use HTMX to automatically fetch the /api/updates endpoint every 5 seconds.
-      The server will return the HTML for the internal cards, replacing the innerHTML of this container.
-    -->
-    <main class="dashboard-grid" hx-get="/api/updates" hx-trigger="load, every 5s">
-        <!-- Initial loading state -->
-        <div class="loading-state">Connecting to memory store...</div>
+    <!-- Sidebar -->
+    <aside class="sidebar" :class="{ 'collapsed': !sidebarOpen }">
+        <div class="sidebar-header">
+            <span class="logo-icon">&#129504;</span>
+            <span class="logo-text" x-show="sidebarOpen">memcp</span>
+        </div>
+
+        <nav class="sidebar-nav">
+            <button class="nav-item" :class="{ 'active': currentTab === 'overview' }" @click="currentTab = 'overview'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Overview</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'tasks' }" @click="currentTab = 'tasks'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.45-6.89A2 2 0 0016.76 4H7.24a2 2 0 00-1.79 1.11z"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Tasks</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'review' }" @click="currentTab = 'review'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Review</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'workflows' }" @click="currentTab = 'workflows'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/><path d="M15 2H9a1 1 0 00-1 1v2a1 1 0 001 1h6a1 1 0 001-1V3a1 1 0 00-1-1z"/><path d="M9 12h6M9 16h6"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Workflows</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'timeline' }" @click="currentTab = 'timeline'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Timeline</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'findings' }" @click="currentTab = 'findings'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Findings</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'sessions' }" @click="currentTab = 'sessions'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Sessions</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'evolution' }" @click="currentTab = 'evolution'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Evolution</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'deep-evo' }" @click="currentTab = 'deep-evo'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 014 4v14a3 3 0 00-3-3H2z"/><path d="M22 3h-6a4 4 0 00-4 4v14a3 3 0 013-3h7z"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Deep Evo</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'profile' }" @click="currentTab = 'profile'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Profile</span>
+            </button>
+            <button class="nav-item" :class="{ 'active': currentTab === 'persona' }" @click="currentTab = 'persona'">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 100 20 10 10 0 000-20z"/><path d="M12 16v-4M12 8h.01"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Persona</span>
+            </button>
+        </nav>
+
+        <div class="sidebar-footer">
+            <button class="nav-item toggle-btn" @click="sidebarOpen = !sidebarOpen">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline x-show="sidebarOpen" points="11 17 6 12 11 7"/><polyline x-show="!sidebarOpen" points="13 17 18 12 13 7"/></svg>
+                <span class="nav-label" x-show="sidebarOpen">Collapse</span>
+            </button>
+        </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-content" :class="{ 'sidebar-collapsed': !sidebarOpen }">
+        <header class="top-bar">
+            <h1 class="page-title" x-text="currentTab.charAt(0).toUpperCase() + currentTab.slice(1)"></h1>
+            <div class="top-bar-right">
+                <div class="status-indicator">
+                    <span class="pulse"></span> Live
+                </div>
+            </div>
+        </header>
+
+        <div class="content-area">
+            <!-- Overview -->
+            <div x-show="currentTab === 'overview'"
+                 hx-get="/api/overview" hx-trigger="revealed, every 10s" hx-swap="innerHTML">
+                <div class="loading-state">Loading overview...</div>
+            </div>
+
+            <!-- Tasks -->
+            <div x-show="currentTab === 'tasks'"
+                 hx-get="/api/tasks" hx-trigger="revealed, every 15s" hx-swap="innerHTML">
+                <div class="loading-state">Loading tasks...</div>
+            </div>
+
+            <!-- Review (Drafts) -->
+            <div x-show="currentTab === 'review'"
+                 hx-get="/api/drafts" hx-trigger="revealed, every 10s" hx-swap="innerHTML">
+                <div class="loading-state">Loading drafts for review...</div>
+            </div>
+
+            <!-- Workflows -->
+            <div x-show="currentTab === 'workflows'"
+                 hx-get="/api/workflows" hx-trigger="revealed, every 30s" hx-swap="innerHTML">
+                <div class="loading-state">Loading workflows...</div>
+            </div>
+
+            <!-- Timeline -->
+            <div x-show="currentTab === 'timeline'"
+                 hx-get="/api/timeline" hx-trigger="revealed, every 10s" hx-swap="innerHTML">
+                <div class="loading-state">Loading timeline...</div>
+            </div>
+
+            <!-- Findings -->
+            <div x-show="currentTab === 'findings'"
+                 hx-get="/api/findings" hx-trigger="revealed" hx-swap="innerHTML">
+                <div class="loading-state">Loading findings...</div>
+            </div>
+
+            <!-- Sessions -->
+            <div x-show="currentTab === 'sessions'"
+                 hx-get="/api/sessions" hx-trigger="revealed, every 30s" hx-swap="innerHTML">
+                <div class="loading-state">Loading sessions...</div>
+            </div>
+
+            <!-- Evolution -->
+            <div x-show="currentTab === 'evolution'"
+                 hx-get="/api/evolution" hx-trigger="revealed, every 30s" hx-swap="innerHTML">
+                <div class="loading-state">Loading evolution log...</div>
+            </div>
+
+            <!-- Deep Evolution -->
+            <div x-show="currentTab === 'deep-evo'" x-data="{ devoTab: 'causal' }">
+                <div class="devo-tabs">
+                    <button class="devo-tab" :class="{ 'active': devoTab === 'causal' }" @click="devoTab = 'causal'">Causal Patterns</button>
+                    <button class="devo-tab" :class="{ 'active': devoTab === 'confidence' }" @click="devoTab = 'confidence'">Confidence</button>
+                    <button class="devo-tab" :class="{ 'active': devoTab === 'diff' }" @click="devoTab = 'diff'">Evo Diff</button>
+                </div>
+                <div x-show="devoTab === 'causal'"
+                     hx-get="/api/causal" hx-trigger="revealed, every 30s" hx-swap="innerHTML">
+                    <div class="loading-state">Loading causal patterns...</div>
+                </div>
+                <div x-show="devoTab === 'confidence'"
+                     hx-get="/api/confidence" hx-trigger="revealed, every 30s" hx-swap="innerHTML">
+                    <div class="loading-state">Loading confidence scores...</div>
+                </div>
+                <div x-show="devoTab === 'diff'"
+                     hx-get="/api/evolution-diff" hx-trigger="revealed, every 30s" hx-swap="innerHTML">
+                    <div class="loading-state">Loading evolution diff...</div>
+                </div>
+            </div>
+
+            <!-- Profile -->
+            <div x-show="currentTab === 'profile'"
+                 hx-get="/api/profile" hx-trigger="revealed, every 60s" hx-swap="innerHTML">
+                <div class="loading-state">Loading profile...</div>
+            </div>
+
+            <!-- Persona -->
+            <div x-show="currentTab === 'persona'"
+                 hx-get="/api/persona" hx-trigger="revealed" hx-swap="innerHTML">
+                <div class="loading-state">Loading persona...</div>
+            </div>
+        </div>
     </main>
 
 </body>

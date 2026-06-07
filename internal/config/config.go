@@ -65,6 +65,8 @@ type EvolutionConfig struct {
 	MaxMemoryEntries    int    `mapstructure:"max_memory_entries"`
 	MaxIdentityPatterns int    `mapstructure:"max_identity_patterns"`
 	CompactionInterval  int    `mapstructure:"compaction_interval"`
+	Strategy            string `mapstructure:"strategy"`       // "conservative" (default) or "aggressive"
+	HalfLifeDays        int    `mapstructure:"half_life_days"` // temporal decay half-life (default: 30)
 }
 
 // ObservationConfig controls tool call observation.
@@ -125,15 +127,56 @@ type WatchersConfig struct {
 	Bitbucket BitbucketWatcherConfig `mapstructure:"bitbucket"`
 }
 
+// JiraFilter is a named, toggleable JQL query with optional metadata.
+type JiraFilter struct {
+	Enabled  bool   `mapstructure:"enabled"`
+	JQL      string `mapstructure:"jql"`
+	Label    string `mapstructure:"label"`
+	Priority string `mapstructure:"priority"`
+}
+
 // JiraWatcherConfig configures the Jira polling watcher.
 type JiraWatcherConfig struct {
-	Enabled       bool              `mapstructure:"enabled"`
-	Interval      int               `mapstructure:"interval"`
-	Command       string            `mapstructure:"command"`
-	Args          []string          `mapstructure:"args"`
-	Env           map[string]string `mapstructure:"env"`
-	JQL           string            `mapstructure:"jql"`
-	ProjectFilter []string          `mapstructure:"project_filter"`
+	Enabled       bool                  `mapstructure:"enabled"`
+	Interval      int                   `mapstructure:"interval"`
+	Command       string                `mapstructure:"command"`
+	Args          []string              `mapstructure:"args"`
+	Env           map[string]string     `mapstructure:"env"`
+	JQL           string                `mapstructure:"jql"`
+	JQLFilters    []string              `mapstructure:"jql_filters"`
+	Filters       map[string]JiraFilter `mapstructure:"filters"`
+	ProjectFilter []string              `mapstructure:"project_filter"`
+}
+
+// ResolvedFilters returns the list of named filters to execute.
+// Priority: filters map > jql_filters list > single jql field > default.
+func (c JiraWatcherConfig) ResolvedFilters() []JiraFilter {
+	if len(c.Filters) > 0 {
+		var result []JiraFilter
+		for name, f := range c.Filters {
+			if !f.Enabled {
+				continue
+			}
+			if f.Label == "" {
+				f.Label = name
+			}
+			result = append(result, f)
+		}
+		if len(result) > 0 {
+			return result
+		}
+	}
+	if len(c.JQLFilters) > 0 {
+		result := make([]JiraFilter, len(c.JQLFilters))
+		for i, jql := range c.JQLFilters {
+			result[i] = JiraFilter{Enabled: true, JQL: jql, Label: fmt.Sprintf("filter_%d", i+1)}
+		}
+		return result
+	}
+	if c.JQL != "" {
+		return []JiraFilter{{Enabled: true, JQL: c.JQL, Label: "default"}}
+	}
+	return []JiraFilter{{Enabled: true, JQL: "assignee = currentUser() AND updated >= -5m ORDER BY updated DESC", Label: "default"}}
 }
 
 // EmailWatcherConfig configures the email polling watcher.

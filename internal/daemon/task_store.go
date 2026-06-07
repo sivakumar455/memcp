@@ -2,12 +2,25 @@ package daemon
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/sivakumar455/memcp/internal/memory"
 
 	"github.com/google/uuid"
+)
+
+// Task statuses
+const (
+	StatusPending    = "pending"
+	StatusDraft      = "draft"      // agent produced a draft, awaiting review
+	StatusApproved   = "approved"   // user approved the draft
+	StatusRejected   = "rejected"   // user rejected the draft (feedback required)
+	StatusInProgress = "in_progress"
+	StatusCompleted  = "completed"
+	StatusDismissed  = "dismissed"
+	StatusSnoozed    = "snoozed"
 )
 
 // Task represents a queued daemon task persisted in SQLite.
@@ -26,6 +39,21 @@ type Task struct {
 	ActedAt      time.Time `json:"acted_at,omitempty"`
 	ActionResult string    `json:"action_result,omitempty"`
 	SnoozedUntil time.Time `json:"snoozed_until,omitempty"`
+
+	// Phase 2: Draft/Review fields
+	DraftContent string `json:"draft_content,omitempty"` // agent's drafted plan/response
+	DraftContext string `json:"draft_context,omitempty"` // JSON: memory/findings the agent used
+	Feedback     string `json:"feedback,omitempty"`      // user feedback on approve/reject
+	Confidence   int    `json:"confidence,omitempty"`    // 0-100: agent's self-assessed confidence
+}
+
+// TaskResult is a structured result replacing the plain string action_result.
+type TaskResult struct {
+	Summary    string   `json:"summary"`
+	Steps      []string `json:"steps,omitempty"`
+	Findings   []string `json:"findings_referenced,omitempty"`
+	Confidence int      `json:"confidence,omitempty"`
+	Error      string   `json:"error,omitempty"`
 }
 
 // TaskFilter controls task listing queries.
@@ -39,6 +67,9 @@ type TaskFilter struct {
 // TaskCounts holds aggregate task counts by status.
 type TaskCounts struct {
 	Pending    int `json:"pending"`
+	Draft      int `json:"draft"`
+	Approved   int `json:"approved"`
+	Rejected   int `json:"rejected"`
 	InProgress int `json:"in_progress"`
 	Completed  int `json:"completed"`
 	Dismissed  int `json:"dismissed"`
@@ -53,7 +84,21 @@ type TaskStore struct {
 
 // NewTaskStore creates a TaskStore backed by the given memory store's DB.
 func NewTaskStore(store *memory.Store) *TaskStore {
-	return &TaskStore{db: store.DB()}
+	ts := &TaskStore{db: store.DB()}
+	ts.migrate()
+	return ts
+}
+
+func (ts *TaskStore) migrate() {
+	alters := []string{
+		`ALTER TABLE daemon_tasks ADD COLUMN draft_content TEXT DEFAULT ''`,
+		`ALTER TABLE daemon_tasks ADD COLUMN draft_context TEXT DEFAULT ''`,
+		`ALTER TABLE daemon_tasks ADD COLUMN feedback TEXT DEFAULT ''`,
+		`ALTER TABLE daemon_tasks ADD COLUMN confidence INTEGER DEFAULT 0`,
+	}
+	for _, alt := range alters {
+		ts.db.Exec(alt) // ignore "duplicate column" errors
+	}
 }
 
 func (ts *TaskStore) Create(t Task) error {
@@ -62,9 +107,9 @@ func (ts *TaskStore) Create(t Task) error {
 	}
 	now := memory.FormatDBTime(time.Now())
 	_, err := ts.db.Exec(`
-		INSERT INTO daemon_tasks (id, source, source_id, title, summary, priority, category, status, raw_data, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, t.ID, t.Source, t.SourceID, t.Title, t.Summary, t.Priority, t.Category, t.Status, t.RawData, now, now)
+		INSERT INTO daemon_tasks (id, source, source_id, title, summary, priority, category, status, raw_data, created_at, updated_at, draft_content, draft_context, feedback, confidence)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, t.ID, t.Source, t.SourceID, t.Title, t.Summary, t.Priority, t.Category, t.Status, t.RawData, now, now, t.DraftContent, t.DraftContext, t.Feedback, t.Confidence)
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)
 	}
@@ -86,7 +131,8 @@ func (ts *TaskStore) Exists(source, sourceID string) (bool, error) {
 func (ts *TaskStore) Get(id string) (*Task, error) {
 	row := ts.db.QueryRow(`
 		SELECT id, source, source_id, title, summary, priority, category, status, raw_data,
-		       created_at, updated_at, COALESCE(acted_at,''), COALESCE(action_result,''), COALESCE(snoozed_until,'')
+		       created_at, updated_at, COALESCE(acted_at,''), COALESCE(action_result,''), COALESCE(snoozed_until,''),
+		       COALESCE(draft_content,''), COALESCE(draft_context,''), COALESCE(feedback,''), COALESCE(confidence,0)
 		FROM daemon_tasks WHERE id = ?`, id)
 	task, err := scanTask(row)
 	if err != nil {
@@ -101,14 +147,16 @@ func (ts *TaskStore) Get(id string) (*Task, error) {
 func (ts *TaskStore) GetBySourceID(sourceID string) (*Task, error) {
 	row := ts.db.QueryRow(`
 		SELECT id, source, source_id, title, summary, priority, category, status, raw_data,
-		       created_at, updated_at, COALESCE(acted_at,''), COALESCE(action_result,''), COALESCE(snoozed_until,'')
+		       created_at, updated_at, COALESCE(acted_at,''), COALESCE(action_result,''), COALESCE(snoozed_until,''),
+		       COALESCE(draft_content,''), COALESCE(draft_context,''), COALESCE(feedback,''), COALESCE(confidence,0)
 		FROM daemon_tasks WHERE source_id = ? ORDER BY created_at DESC LIMIT 1`, sourceID)
 	return scanTask(row)
 }
 
 func (ts *TaskStore) List(f TaskFilter) ([]Task, error) {
 	q := `SELECT id, source, source_id, title, summary, priority, category, status, raw_data,
-	             created_at, updated_at, COALESCE(acted_at,''), COALESCE(action_result,''), COALESCE(snoozed_until,'')
+	             created_at, updated_at, COALESCE(acted_at,''), COALESCE(action_result,''), COALESCE(snoozed_until,''),
+	             COALESCE(draft_content,''), COALESCE(draft_context,''), COALESCE(feedback,''), COALESCE(confidence,0)
 	      FROM daemon_tasks WHERE 1=1`
 	var args []any
 
@@ -142,17 +190,10 @@ func (ts *TaskStore) List(f TaskFilter) ([]Task, error) {
 
 	var tasks []Task
 	for rows.Next() {
-		var t Task
-		var createdStr, updatedStr, actedStr, snoozedStr string
-		if err := rows.Scan(&t.ID, &t.Source, &t.SourceID, &t.Title, &t.Summary, &t.Priority,
-			&t.Category, &t.Status, &t.RawData,
-			&createdStr, &updatedStr, &actedStr, &t.ActionResult, &snoozedStr); err != nil {
+		t, err := scanTaskRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		t.CreatedAt = memory.ParseDBTime(createdStr)
-		t.UpdatedAt = memory.ParseDBTime(updatedStr)
-		t.ActedAt = memory.ParseDBTime(actedStr)
-		t.SnoozedUntil = memory.ParseDBTime(snoozedStr)
 		tasks = append(tasks, t)
 	}
 	return tasks, nil
@@ -161,7 +202,7 @@ func (ts *TaskStore) List(f TaskFilter) ([]Task, error) {
 func (ts *TaskStore) UpdateStatus(id, status, result string) error {
 	now := memory.FormatDBTime(time.Now())
 	actedAt := ""
-	if status == "completed" || status == "dismissed" {
+	if status == StatusCompleted || status == StatusDismissed || status == StatusRejected {
 		actedAt = now
 	}
 	_, err := ts.db.Exec(`
@@ -172,6 +213,36 @@ func (ts *TaskStore) UpdateStatus(id, status, result string) error {
 		return fmt.Errorf("update task status: %w", err)
 	}
 	return nil
+}
+
+// SaveDraft stores the agent's drafted plan on a task and moves it to "draft" status.
+func (ts *TaskStore) SaveDraft(id, draftContent, draftContext string, confidence int) error {
+	now := memory.FormatDBTime(time.Now())
+	_, err := ts.db.Exec(`
+		UPDATE daemon_tasks SET status = ?, draft_content = ?, draft_context = ?, confidence = ?, updated_at = ?
+		WHERE id = ?
+	`, StatusDraft, draftContent, draftContext, confidence, now, id)
+	return err
+}
+
+// Approve moves a task from draft to approved, records user feedback.
+func (ts *TaskStore) Approve(id, feedback string) error {
+	now := memory.FormatDBTime(time.Now())
+	_, err := ts.db.Exec(`
+		UPDATE daemon_tasks SET status = ?, feedback = ?, acted_at = ?, updated_at = ?
+		WHERE id = ?
+	`, StatusApproved, feedback, now, now, id)
+	return err
+}
+
+// Reject moves a task to rejected, records user feedback for evolution learning.
+func (ts *TaskStore) Reject(id, feedback string) error {
+	now := memory.FormatDBTime(time.Now())
+	_, err := ts.db.Exec(`
+		UPDATE daemon_tasks SET status = ?, feedback = ?, acted_at = ?, updated_at = ?
+		WHERE id = ?
+	`, StatusRejected, feedback, now, now, id)
+	return err
 }
 
 func (ts *TaskStore) Snooze(id string, until time.Time) error {
@@ -203,6 +274,12 @@ func (ts *TaskStore) PendingCount() (int, error) {
 	return count, err
 }
 
+func (ts *TaskStore) DraftCount() (int, error) {
+	var count int
+	err := ts.db.QueryRow(`SELECT COUNT(*) FROM daemon_tasks WHERE status = 'draft'`).Scan(&count)
+	return count, err
+}
+
 func (ts *TaskStore) Counts() (TaskCounts, error) {
 	var c TaskCounts
 	rows, err := ts.db.Query(`SELECT status, COUNT(*) FROM daemon_tasks GROUP BY status`)
@@ -215,15 +292,21 @@ func (ts *TaskStore) Counts() (TaskCounts, error) {
 		var count int
 		if rows.Scan(&status, &count) == nil {
 			switch status {
-			case "pending":
+			case StatusPending:
 				c.Pending = count
-			case "in_progress":
+			case StatusDraft:
+				c.Draft = count
+			case StatusApproved:
+				c.Approved = count
+			case StatusRejected:
+				c.Rejected = count
+			case StatusInProgress:
 				c.InProgress = count
-			case "completed":
+			case StatusCompleted:
 				c.Completed = count
-			case "dismissed":
+			case StatusDismissed:
 				c.Dismissed = count
-			case "snoozed":
+			case StatusSnoozed:
 				c.Snoozed = count
 			}
 			c.Total += count
@@ -235,7 +318,7 @@ func (ts *TaskStore) Counts() (TaskCounts, error) {
 func (ts *TaskStore) Cleanup(olderThan time.Duration) (int, error) {
 	cutoff := memory.FormatDBTime(time.Now().Add(-olderThan))
 	res, err := ts.db.Exec(`
-		DELETE FROM daemon_tasks WHERE status IN ('completed', 'dismissed') AND updated_at < ?
+		DELETE FROM daemon_tasks WHERE status IN ('completed', 'dismissed', 'rejected') AND updated_at < ?
 	`, cutoff)
 	if err != nil {
 		return 0, err
@@ -250,12 +333,17 @@ func (ts *TaskStore) PendingSummary(limit int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(tasks) == 0 {
+
+	// Also include drafts awaiting review
+	drafts, _ := ts.List(TaskFilter{Status: "draft", Limit: limit})
+
+	if len(tasks) == 0 && len(drafts) == 0 {
 		return "", nil
 	}
 
 	count, _ := ts.PendingCount()
-	result := fmt.Sprintf("--- Pending Tasks (%d) ---\n", count)
+	draftCount, _ := ts.DraftCount()
+	result := fmt.Sprintf("--- Pending Tasks (%d) + Drafts for Review (%d) ---\n", count, draftCount)
 	result += "ACTION REQUIRED: Review these tasks queued by the background daemon.\n"
 	result += "Inform the user about pending tasks. For each, the user can: investigate, dismiss, or snooze.\n"
 	result += "Use agent_tasks(operation=\"get\", id=\"<id>\") for details, agent_task_action to act.\n\n"
@@ -272,10 +360,51 @@ func (ts *TaskStore) PendingSummary(limit int) (string, error) {
 		result += fmt.Sprintf("- [%s] %s: %s (%s, %s)%s\n", t.Priority, t.SourceID, t.Title, t.Source, ageStr, marker)
 	}
 
+	if len(drafts) > 0 {
+		result += "\n--- Drafts Awaiting Review ---\n"
+		for _, t := range drafts {
+			age := time.Since(t.UpdatedAt)
+			ageStr := formatAge(age)
+			confStr := ""
+			if t.Confidence > 0 {
+				confStr = fmt.Sprintf(" [confidence: %d%%]", t.Confidence)
+			}
+			result += fmt.Sprintf("- [DRAFT] %s: %s (%s, %s)%s\n", t.SourceID, t.Title, t.Source, ageStr, confStr)
+		}
+	}
+
 	if hasCritical {
 		result += "\nURGENT: Critical-priority tasks detected. Notify the user immediately.\n"
 	}
 	return result, nil
+}
+
+// FeedbackEntries returns tasks with non-empty feedback for evolution learning.
+func (ts *TaskStore) FeedbackEntries(since time.Time, limit int) ([]Task, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := `SELECT id, source, source_id, title, summary, priority, category, status, raw_data,
+	             created_at, updated_at, COALESCE(acted_at,''), COALESCE(action_result,''), COALESCE(snoozed_until,''),
+	             COALESCE(draft_content,''), COALESCE(draft_context,''), COALESCE(feedback,''), COALESCE(confidence,0)
+	      FROM daemon_tasks
+	      WHERE feedback != '' AND updated_at > ?
+	      ORDER BY updated_at DESC LIMIT ?`
+	rows, err := ts.db.Query(q, memory.FormatDBTime(since), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var tasks []Task
+	for rows.Next() {
+		t, err := scanTaskRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, t)
+	}
+	return tasks, nil
 }
 
 func formatAge(d time.Duration) string {
@@ -296,7 +425,8 @@ func scanTask(row *sql.Row) (*Task, error) {
 	var createdStr, updatedStr, actedStr, snoozedStr string
 	err := row.Scan(&t.ID, &t.Source, &t.SourceID, &t.Title, &t.Summary, &t.Priority,
 		&t.Category, &t.Status, &t.RawData,
-		&createdStr, &updatedStr, &actedStr, &t.ActionResult, &snoozedStr)
+		&createdStr, &updatedStr, &actedStr, &t.ActionResult, &snoozedStr,
+		&t.DraftContent, &t.DraftContext, &t.Feedback, &t.Confidence)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -308,4 +438,35 @@ func scanTask(row *sql.Row) (*Task, error) {
 	t.ActedAt = memory.ParseDBTime(actedStr)
 	t.SnoozedUntil = memory.ParseDBTime(snoozedStr)
 	return &t, nil
+}
+
+func scanTaskRow(rows *sql.Rows) (Task, error) {
+	var t Task
+	var createdStr, updatedStr, actedStr, snoozedStr string
+	if err := rows.Scan(&t.ID, &t.Source, &t.SourceID, &t.Title, &t.Summary, &t.Priority,
+		&t.Category, &t.Status, &t.RawData,
+		&createdStr, &updatedStr, &actedStr, &t.ActionResult, &snoozedStr,
+		&t.DraftContent, &t.DraftContext, &t.Feedback, &t.Confidence); err != nil {
+		return t, err
+	}
+	t.CreatedAt = memory.ParseDBTime(createdStr)
+	t.UpdatedAt = memory.ParseDBTime(updatedStr)
+	t.ActedAt = memory.ParseDBTime(actedStr)
+	t.SnoozedUntil = memory.ParseDBTime(snoozedStr)
+	return t, nil
+}
+
+// MarshalResult creates a structured JSON result string.
+func MarshalResult(r TaskResult) string {
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+// UnmarshalResult attempts to parse a structured result; falls back to plain text.
+func UnmarshalResult(raw string) TaskResult {
+	var r TaskResult
+	if json.Unmarshal([]byte(raw), &r) != nil {
+		r.Summary = raw
+	}
+	return r
 }
