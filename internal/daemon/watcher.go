@@ -11,10 +11,11 @@ import (
 // Event represents an actionable background item found by a watcher.
 type Event struct {
 	Source   string         `json:"source"`
-	SourceID string        `json:"source_id"`
+	SourceID string         `json:"source_id"`
 	Title    string         `json:"title"`
 	Summary  string         `json:"summary"`
 	Category string         `json:"category"`
+	Priority string         `json:"priority,omitempty"`
 	RawData  map[string]any `json:"raw_data,omitempty"`
 }
 

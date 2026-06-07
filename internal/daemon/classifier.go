@@ -18,6 +18,7 @@ const (
 	ActionAutoSaveQueue ClassifierAction = "auto_save_and_queue"
 	ActionIgnore        ClassifierAction = "ignore"
 	ActionAutoRun       ClassifierAction = "auto_run"
+	ActionAutoDraft     ClassifierAction = "auto_draft" // agent drafts a plan, queued for human review
 )
 
 // ClassifiedEvent pairs an Event with its classified action and priority.

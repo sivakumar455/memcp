@@ -7,10 +7,12 @@ import (
 	"github.com/sivakumar455/memcp/internal/config"
 	"github.com/sivakumar455/memcp/internal/embedding"
 	"github.com/sivakumar455/memcp/internal/evolution"
+	"github.com/sivakumar455/memcp/internal/evolution/causal"
 	"github.com/sivakumar455/memcp/internal/memory"
 	"github.com/sivakumar455/memcp/internal/persona"
 	"github.com/sivakumar455/memcp/internal/session"
 	"github.com/sivakumar455/memcp/internal/skills"
+	"github.com/sivakumar455/memcp/internal/workflow"
 )
 
 // Engine is the central orchestrator for memcp. It owns all subsystems.
@@ -28,6 +30,10 @@ type Engine struct {
 	EvoEngine    *evolution.Engine
 	Observer     *Observer
 	Reindexer    *embedding.Reindexer
+	Workflows    *workflow.Store
+	WfRecorder   *workflow.Recorder
+	WfReplay     *workflow.ReplayEngine
+	WfMatcher    *workflow.Matcher
 
 	// Extension hooks -- set by callers to inject custom behavior.
 	OnSave        func(key, content, tags string, importance int) // called after each successful save
@@ -85,6 +91,12 @@ func New(cfg *config.Config) (*Engine, error) {
 	saveCh := make(chan struct{}, 10)
 	evoEngine := evolution.NewEngine(cfg.Evolution, store, personaLoader, saveCh, skillEvolver)
 
+	// Initialize workflow subsystem
+	wfStore := workflow.NewStore(store.DB())
+	wfRecorder := workflow.NewRecorder(wfStore, store)
+	wfReplay := workflow.NewReplayEngine(wfStore)
+	wfMatcher := workflow.NewMatcher(wfStore)
+
 	e := &Engine{
 		Store:        store,
 		Sessions:     sessMgr,
@@ -98,6 +110,10 @@ func New(cfg *config.Config) (*Engine, error) {
 		Cfg:          cfg,
 		EvoEngine:    evoEngine,
 		Reindexer:    reindexer,
+		Workflows:    wfStore,
+		WfRecorder:   wfRecorder,
+		WfReplay:     wfReplay,
+		WfMatcher:    wfMatcher,
 		saveCh:       saveCh,
 	}
 
@@ -191,14 +207,46 @@ func (e *Engine) Recall(query, sessionName string) (string, error) {
 		pendingTasks = e.TaskSummaryFn()
 	}
 
+	// Tier 2.5: Workflow matching
+	workflowText := ""
+	if e.WfMatcher != nil {
+		matches, err := e.WfMatcher.Match(query, 3)
+		if err != nil {
+			slog.Warn("workflow matching failed", "error", err)
+		} else if len(matches) > 0 {
+			workflowText = workflow.FormatForRecall(matches)
+		}
+	}
+
+	// Anti-pattern warnings from causal analysis
+	antiPatternText := ""
+	if e.EvoEngine != nil && e.EvoEngine.CausalStore != nil {
+		antiPatterns, err := e.EvoEngine.CausalStore.MatchForRecall(query, 5)
+		if err != nil {
+			slog.Warn("anti-pattern matching failed", "error", err)
+		} else {
+			var warnings []causal.CausalPattern
+			for _, p := range antiPatterns {
+				if p.Type == causal.PatternAnti {
+					warnings = append(warnings, p)
+				}
+			}
+			if len(warnings) > 0 {
+				antiPatternText = causal.FormatAntiPatternsForRecall(warnings)
+			}
+		}
+	}
+
 	opts := BuildOptions{
-		Query:         query,
-		SessionID:     sessionID,
-		ContextWindow: e.Cfg.Memory.ContextWindow,
-		PersonaText:   personaText,
-		SkillsText:    skillsText,
-		ProfileText:   profileText,
-		PendingTasks:  pendingTasks,
+		Query:           query,
+		SessionID:       sessionID,
+		ContextWindow:   e.Cfg.Memory.ContextWindow,
+		PersonaText:     personaText,
+		SkillsText:      skillsText,
+		ProfileText:     profileText,
+		PendingTasks:    pendingTasks,
+		WorkflowText:    workflowText,
+		AntiPatternText: antiPatternText,
 	}
 
 	result, err := e.CtxBuilder.Build(opts)

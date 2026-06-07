@@ -1,58 +1,919 @@
-{{ define "updates" }}
-<div class="column">
-    <div class="card">
-        <div class="card-header">
-            <h2>Recently Ingested Facts</h2>
-        </div>
-        <div class="card-body">
-            {{ if not .Findings }}
-                <div class="empty-state">No facts recorded yet.</div>
-            {{ else }}
-                <ul class="fact-list">
-                {{ range .Findings }}
-                    <li class="fact-item">
-                        <div class="fact-meta">
-                            <span class="fact-key">{{ .Key }}</span>
-                            <span class="fact-time">{{ .TimeAgo }}</span>
-                        </div>
-                        <div class="fact-content">{{ .Content }}</div>
-                    </li>
-                {{ end }}
-                </ul>
-            {{ end }}
-        </div>
+{{/* ============ OVERVIEW PANEL ============ */}}
+{{ define "overview" }}
+<div class="stats-grid">
+    <div class="stat-card">
+        <div class="stat-value">{{ .FindingsCount }}</div>
+        <div class="stat-label">Findings</div>
+        <div class="stat-sub">{{ .PermanentCount }} permanent</div>
     </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .TasksPending }}</div>
+        <div class="stat-label">Pending Tasks</div>
+        <div class="stat-sub">{{ .TasksTotal }} total</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .DraftsCount }}</div>
+        <div class="stat-label">Drafts</div>
+        <div class="stat-sub">awaiting review</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .WorkflowsCount }}</div>
+        <div class="stat-label">Workflows</div>
+        <div class="stat-sub">recorded procedures</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .CausalCount }}</div>
+        <div class="stat-label">Causal Patterns</div>
+        <div class="stat-sub">{{ .AntiPatternCount }} anti-patterns</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .SessionsCount }}</div>
+        <div class="stat-label">Sessions</div>
+        <div class="stat-sub">chat sessions</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .ToolCallsCount }}</div>
+        <div class="stat-label">Tool Calls</div>
+        <div class="stat-sub">observed</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .EvolutionsCount }}</div>
+        <div class="stat-label">Evolutions</div>
+        <div class="stat-sub">last: {{ .LastEvolution }}</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .DBSizeKB }}KB</div>
+        <div class="stat-label">DB Size</div>
+        <div class="stat-sub">SQLite WAL</div>
+    </div>
+</div>
 
-    <div class="card">
-        <div class="card-header">
-            <h2>Active Chat Sessions</h2>
-        </div>
-        <div class="card-body">
-            {{ if not .Sessions }}
-                <div class="empty-state">No active sessions.</div>
-            {{ else }}
-                <ul class="session-list">
-                {{ range .Sessions }}
-                    <li class="session-item">
-                        <span class="session-name">{{ .Name }}</span>
-                        <span class="session-time">{{ .UpdatedAt }}</span>
-                    </li>
-                {{ end }}
-                </ul>
+{{ if .TopTools }}
+<div class="card mt-4">
+    <div class="card-header"><h2>Top Tools Used</h2></div>
+    <div class="card-body">
+        <div class="bar-chart">
+            {{ range .TopTools }}
+            <div class="bar-row">
+                <span class="bar-label">{{ .ToolName }}</span>
+                <div class="bar-track">
+                    <div class="bar-fill" style="width: {{ .Count }}%"></div>
+                </div>
+                <span class="bar-value">{{ .Count }}</span>
+            </div>
             {{ end }}
         </div>
     </div>
 </div>
+{{ end }}
+{{ end }}
 
-<div class="column">
-    <div class="card h-full">
-        <div class="card-header">
-            <h2>Live Persona (IDENTITY.md)</h2>
-            <span class="badge">Learned Patterns</span>
+
+{{/* ============ TASKS PANEL ============ */}}
+{{ define "tasks" }}
+<div class="panel-toolbar" x-data="{ filter: '{{ .Filter }}' }">
+    <div class="filter-pills">
+        <button class="pill" :class="{ 'pill-active': filter === 'pending' }"
+                hx-get="/api/tasks?status=pending" hx-target="closest .content-area > div[x-show]" hx-swap="innerHTML"
+                @click="filter = 'pending'">
+            Pending{{ if .Counts.Pending }} <span class="pill-count">{{ .Counts.Pending }}</span>{{ end }}
+        </button>
+        <button class="pill" :class="{ 'pill-active': filter === 'in_progress' }"
+                hx-get="/api/tasks?status=in_progress" hx-target="closest .content-area > div[x-show]" hx-swap="innerHTML"
+                @click="filter = 'in_progress'">
+            In Progress{{ if .Counts.InProgress }} <span class="pill-count">{{ .Counts.InProgress }}</span>{{ end }}
+        </button>
+        <button class="pill" :class="{ 'pill-active': filter === 'completed' }"
+                hx-get="/api/tasks?status=completed" hx-target="closest .content-area > div[x-show]" hx-swap="innerHTML"
+                @click="filter = 'completed'">
+            Completed{{ if .Counts.Completed }} <span class="pill-count">{{ .Counts.Completed }}</span>{{ end }}
+        </button>
+        <button class="pill" :class="{ 'pill-active': filter === 'all' }"
+                hx-get="/api/tasks?status=all" hx-target="closest .content-area > div[x-show]" hx-swap="innerHTML"
+                @click="filter = 'all'">
+            All <span class="pill-count">{{ .Counts.Total }}</span>
+        </button>
+    </div>
+</div>
+
+{{ if not .Tasks }}
+<div class="empty-state">
+    <div class="empty-icon">&#128229;</div>
+    <p>No tasks in this category.</p>
+    <p class="text-muted">Tasks appear here when daemon watchers detect events from Jira, email, Git, or Teams.</p>
+</div>
+{{ else }}
+{{ range .Groups }}
+<div class="task-group">
+    <div class="task-group-header">
+        <h3 class="task-group-title">{{ .Label }}</h3>
+        <span class="pill-count">{{ len .Tasks }}</span>
+    </div>
+    <div class="task-list">
+        {{ range .Tasks }}
+        <div class="task-card" x-data="{ expanded: false }">
+            <div class="task-header" @click="expanded = !expanded">
+                <div class="task-left">
+                    <span class="badge {{ priorityCSS .Priority }}">{{ .Priority }}</span>
+                    <span class="badge {{ statusCSS .Status }}">{{ .Status }}</span>
+                </div>
+                <div class="task-right">
+                    <span class="task-time">{{ timeAgo .CreatedAt }}</span>
+                    <svg class="chevron" :class="{ 'rotated': expanded }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                </div>
+            </div>
+            <div class="task-title">{{ .Title }}</div>
+            <div class="task-id">{{ .SourceID }}</div>
+
+            <div x-show="expanded" x-collapse class="task-detail">
+                <div class="task-summary">{{ .Summary }}</div>
+                {{ if eq .Status "pending" }}
+                <div class="task-actions">
+                    <button class="btn btn-sm btn-dismiss"
+                            hx-post="/api/tasks/{{ .ID }}/action" hx-vals='{"action":"dismiss"}'
+                            hx-target="closest .content-area > div[x-show]"
+                            hx-get="/api/tasks?status=pending" hx-swap="innerHTML" hx-trigger="click">Dismiss</button>
+                    <button class="btn btn-sm btn-snooze"
+                            hx-post="/api/tasks/{{ .ID }}/action" hx-vals='{"action":"snooze"}'
+                            hx-target="closest .content-area > div[x-show]"
+                            hx-get="/api/tasks?status=pending" hx-swap="innerHTML" hx-trigger="click">Snooze 1h</button>
+                    <button class="btn btn-sm btn-complete"
+                            hx-post="/api/tasks/{{ .ID }}/action" hx-vals='{"action":"complete"}'
+                            hx-target="closest .content-area > div[x-show]"
+                            hx-get="/api/tasks?status=pending" hx-swap="innerHTML" hx-trigger="click">Complete</button>
+                </div>
+                {{ end }}
+                {{ if .ActionResult }}
+                <div class="task-result">
+                    <strong>Result:</strong> {{ truncate .ActionResult 300 }}
+                </div>
+                {{ end }}
+            </div>
         </div>
-        <div class="card-body">
-            <pre class="persona-content"><code>{{ .IdentityText }}</code></pre>
+        {{ end }}
+    </div>
+</div>
+{{ end }}
+{{ end }}
+{{ end }}
+
+
+{{/* ============ TIMELINE PANEL ============ */}}
+{{ define "timeline" }}
+{{ if not .Entries }}
+<div class="empty-state">
+    <div class="empty-icon">&#9200;</div>
+    <p>No activity recorded yet.</p>
+</div>
+{{ else }}
+<div class="timeline">
+    {{ range .Entries }}
+    <div class="timeline-item {{ .CSS }}">
+        <div class="timeline-dot"></div>
+        <div class="timeline-content">
+            <div class="timeline-header">
+                <span class="timeline-type badge badge-sm">{{ .Type }}</span>
+                <span class="timeline-title">{{ .Title }}</span>
+                <span class="timeline-time">{{ .TimeAgo }}</span>
+            </div>
+            {{ if .Detail }}
+            <div class="timeline-detail">{{ .Detail }}</div>
+            {{ end }}
         </div>
     </div>
+    {{ end }}
+</div>
+{{ end }}
+{{ end }}
+
+
+{{/* ============ FINDINGS PANEL ============ */}}
+{{ define "findings" }}
+<div class="panel-toolbar">
+    <form class="search-form" hx-get="/api/findings" hx-target="closest .content-area > div[x-show]" hx-swap="innerHTML">
+        <input type="text" name="q" value="{{ .Query }}" placeholder="Search findings..." class="search-input" />
+        <button type="submit" class="btn btn-sm btn-primary">Search</button>
+        {{ if .Query }}
+        <a href="#" hx-get="/api/findings" hx-target="closest .content-area > div[x-show]" hx-swap="innerHTML" class="btn btn-sm btn-ghost">Clear</a>
+        {{ end }}
+    </form>
+    <div class="text-muted">{{ .Total }} total findings{{ if .Query }} &middot; searching "{{ .Query }}"{{ end }}</div>
+</div>
+
+{{ if not .Findings }}
+<div class="empty-state">
+    <div class="empty-icon">&#128209;</div>
+    <p>No findings {{ if .Query }}matching "{{ .Query }}"{{ else }}stored yet{{ end }}.</p>
+</div>
+{{ else }}
+<div class="findings-grid">
+    {{ range .Findings }}
+    <div class="finding-card" x-data="{ open: false }">
+        <div class="finding-header" @click="open = !open">
+            <div class="finding-key">{{ .Key }}</div>
+            <div class="finding-meta">
+                <span class="badge badge-sm {{ if eq .Importance 2 }}badge-perm{{ else if eq .Importance 0 }}badge-trans{{ else }}badge-normal{{ end }}">{{ importLabel .Importance }}</span>
+                {{ if .Domain }}<span class="badge badge-sm badge-domain">{{ .Domain }}</span>{{ end }}
+                <span class="finding-time">{{ timeAgo .UpdatedAt }}</span>
+            </div>
+        </div>
+        <div x-show="open" x-collapse class="finding-body">
+            <div class="finding-content">{{ .Content }}</div>
+            {{ if .Tags }}
+            <div class="finding-tags">
+                {{ range $tag := split .Tags }}
+                <span class="tag">{{ $tag }}</span>
+                {{ end }}
+            </div>
+            {{ end }}
+            <div class="finding-footer">
+                <span>Source: {{ .Source }}</span>
+                <span>v{{ .Version }}</span>
+                <span>Created: {{ formatTime .CreatedAt }}</span>
+            </div>
+        </div>
+    </div>
+    {{ end }}
+</div>
+
+<div class="pagination">
+    {{ if .HasPrev }}
+    <button class="btn btn-sm btn-ghost"
+            hx-get="/api/findings?page={{ sub .Page 1 }}{{ if .Query }}&q={{ .Query }}{{ end }}"
+            hx-target="closest .content-area > div[x-show]" hx-swap="innerHTML">&#8592; Prev</button>
+    {{ end }}
+    <span class="page-info">Page {{ .Page }}</span>
+    {{ if .HasNext }}
+    <button class="btn btn-sm btn-ghost"
+            hx-get="/api/findings?page={{ add .Page 1 }}{{ if .Query }}&q={{ .Query }}{{ end }}"
+            hx-target="closest .content-area > div[x-show]" hx-swap="innerHTML">Next &#8594;</button>
+    {{ end }}
+</div>
+{{ end }}
+{{ end }}
+
+
+{{/* ============ SESSIONS PANEL ============ */}}
+{{ define "sessions" }}
+<div class="panel-toolbar">
+    <div class="text-muted">{{ .Total }} sessions</div>
+</div>
+
+{{ if not .Sessions }}
+<div class="empty-state">
+    <div class="empty-icon">&#128172;</div>
+    <p>No sessions recorded yet.</p>
+</div>
+{{ else }}
+<div class="sessions-list">
+    {{ range .Sessions }}
+    <div class="session-row">
+        <div class="session-info">
+            <span class="session-name">{{ .Name }}</span>
+            <span class="session-id text-muted">{{ .ID }}</span>
+        </div>
+        <div class="session-times">
+            <span>Created: {{ formatTime .CreatedAt }}</span>
+            <span>Last active: {{ timeAgo .UpdatedAt }}</span>
+        </div>
+    </div>
+    {{ end }}
+</div>
+{{ end }}
+{{ end }}
+
+
+{{/* ============ EVOLUTION PANEL ============ */}}
+{{ define "evolution" }}
+<div class="panel-toolbar">
+    <div class="text-muted">{{ .Total }} evolution cycles &middot; Last run: {{ .LastRun }}</div>
+</div>
+
+{{ if not .Evolutions }}
+<div class="empty-state">
+    <div class="empty-icon">&#129516;</div>
+    <p>No evolution cycles recorded yet.</p>
+    <p class="text-muted">Evolution runs automatically after saves to distill findings into learned patterns.</p>
+</div>
+{{ else }}
+<div class="evo-list">
+    {{ range .Evolutions }}
+    <div class="evo-card" x-data="{ open: false }">
+        <div class="evo-header" @click="open = !open">
+            <div class="evo-left">
+                <span class="badge badge-sm badge-evo">{{ .EvolutionType }}</span>
+                <span class="evo-target">{{ .TargetFile }}</span>
+            </div>
+            <div class="evo-right">
+                <span class="evo-stats">{{ .FindingsCount }} findings</span>
+                <span class="evo-time">{{ formatTime .CreatedAt }}</span>
+            </div>
+        </div>
+        <div x-show="open" x-collapse class="evo-detail">
+            <pre class="evo-content">{{ .ContentAdded }}</pre>
+            {{ if .SourceSummary }}
+            <div class="evo-source">{{ .SourceSummary }}</div>
+            {{ end }}
+        </div>
+    </div>
+    {{ end }}
+</div>
+{{ end }}
+{{ end }}
+
+
+{{/* ============ PROFILE PANEL ============ */}}
+{{ define "profile" }}
+<div class="stats-grid stats-grid-sm">
+    <div class="stat-card">
+        <div class="stat-value">{{ .Stats.Findings }}</div>
+        <div class="stat-label">Findings</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .Stats.ToolCalls }}</div>
+        <div class="stat-label">Tool Calls</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .Stats.UniqueToolsUsed }}</div>
+        <div class="stat-label">Unique Tools</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ .Stats.Evolutions }}</div>
+        <div class="stat-label">Evolutions</div>
+    </div>
+</div>
+
+{{ if .Entries }}
+<div class="card mt-4">
+    <div class="card-header"><h2>Usage Patterns</h2></div>
+    <div class="card-body">
+        <table class="data-table">
+            <thead>
+                <tr><th>Key</th><th>Value</th><th>Category</th><th>Hits</th><th>Last Seen</th></tr>
+            </thead>
+            <tbody>
+                {{ range .Entries }}
+                <tr>
+                    <td class="mono">{{ .Key }}</td>
+                    <td>{{ truncate .Value 60 }}</td>
+                    <td><span class="badge badge-sm">{{ .Category }}</span></td>
+                    <td class="text-center">{{ .HitCount }}</td>
+                    <td class="text-muted">{{ timeAgo .LastSeen }}</td>
+                </tr>
+                {{ end }}
+            </tbody>
+        </table>
+    </div>
+</div>
+{{ else }}
+<div class="empty-state mt-4">
+    <div class="empty-icon">&#128202;</div>
+    <p>No profile data collected yet.</p>
+    <p class="text-muted">Profile builds automatically as you use memcp tools across sessions.</p>
+</div>
+{{ end }}
+{{ end }}
+
+
+{{/* ============ PERSONA PANEL ============ */}}
+{{ define "persona" }}
+<div class="persona-grid" x-data="{ activeTab: 'identity' }">
+    <div class="persona-tabs">
+        <button class="pill" :class="{ 'pill-active': activeTab === 'identity' }" @click="activeTab = 'identity'">IDENTITY.md</button>
+        <button class="pill" :class="{ 'pill-active': activeTab === 'evolved' }" @click="activeTab = 'evolved'">Evolved Patterns</button>
+        <button class="pill" :class="{ 'pill-active': activeTab === 'soul' }" @click="activeTab = 'soul'">SOUL.md</button>
+        <button class="pill" :class="{ 'pill-active': activeTab === 'memory' }" @click="activeTab = 'memory'">MEMORY (evolved)</button>
+    </div>
+
+    <div class="persona-viewer">
+        <div x-show="activeTab === 'identity'">
+            <div class="persona-label">Authored by you &mdash; immutable by evolution</div>
+            <pre class="persona-content"><code>{{ .IdentityText }}</code></pre>
+        </div>
+        <div x-show="activeTab === 'evolved'">
+            <div class="persona-label">Auto-generated from accumulated findings</div>
+            <pre class="persona-content"><code>{{ .IdentityEvolved }}</code></pre>
+        </div>
+        <div x-show="activeTab === 'soul'">
+            <div class="persona-label">Core personality &mdash; never modified by evolution</div>
+            <pre class="persona-content"><code>{{ .SoulText }}</code></pre>
+        </div>
+        <div x-show="activeTab === 'memory'">
+            <div class="persona-label">Progressive summarization of all findings</div>
+            <pre class="persona-content"><code>{{ .MemoryEvolvedText }}</code></pre>
+        </div>
+    </div>
+</div>
+{{ end }}
+
+{{/* ============ DRAFTS / REVIEW PANEL ============ */}}
+{{ define "drafts" }}
+<div x-data="{ selectedDraft: null, feedbackText: '', bulkMode: false, bulkSelected: {} }">
+    <div class="panel-toolbar">
+        <h2 class="panel-title">Drafts for Review ({{ .Count }})</h2>
+        <div class="toolbar-actions">
+            {{ if gt .Count 1 }}
+            <button class="btn btn-sm btn-outline" @click="bulkMode = !bulkMode"
+                    x-text="bulkMode ? 'Cancel Bulk' : 'Bulk Actions'"></button>
+            {{ end }}
+            {{ if gt .Count 0 }}
+            <button class="btn btn-sm btn-outline" x-show="bulkMode"
+                    @click="Object.keys(bulkSelected).filter(k=>bulkSelected[k]).forEach(id => {
+                        fetch('/api/tasks/' + id + '/action', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dismiss'})});
+                    }); setTimeout(()=>htmx.trigger(document.body,'htmx:load'),500)">
+                Dismiss Selected
+            </button>
+            {{ end }}
+        </div>
+    </div>
+
+    {{ if eq .Count 0 }}
+    <div class="empty-state">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="width:48px;height:48px;margin:0 auto 12px;display:block;opacity:0.4">
+            <path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/>
+        </svg>
+        <p>No drafts awaiting review</p>
+        <p class="empty-hint">When the agent drafts a plan (via <code>auto_draft</code> classifier action), it will appear here for your approval.</p>
+    </div>
+    {{ else }}
+    <div class="draft-list">
+        {{ range .Drafts }}
+        <div class="draft-card" :class="{ 'selected': selectedDraft === '{{ .ID }}' }">
+            <div class="draft-header" @click="selectedDraft = selectedDraft === '{{ .ID }}' ? null : '{{ .ID }}'">
+                <div class="draft-header-left">
+                    {{ if $.Count | printf "" }}{{ end }}
+                    <input type="checkbox" x-show="bulkMode" x-model="bulkSelected['{{ .ID }}']"
+                           @click.stop class="bulk-check">
+                    <span class="badge badge-{{ .Priority }}">{{ .Priority }}</span>
+                    <span class="draft-source">{{ .Source }}</span>
+                    <span class="draft-title">{{ .Title }}</span>
+                </div>
+                <div class="draft-header-right">
+                    {{ if gt .Confidence 0 }}
+                    <span class="confidence-badge confidence-{{ if ge .Confidence 70 }}high{{ else if ge .Confidence 40 }}medium{{ else }}low{{ end }}">
+                        {{ .Confidence }}% confidence
+                    </span>
+                    {{ end }}
+                    <span class="draft-age">{{ .UpdatedAt | timeAgo }}</span>
+                    <svg class="expand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         :class="{ 'rotated': selectedDraft === '{{ .ID }}' }">
+                        <polyline points="6 9 12 15 18 9"/>
+                    </svg>
+                </div>
+            </div>
+
+            <div class="draft-body" x-show="selectedDraft === '{{ .ID }}'" x-transition>
+                <div class="draft-summary">
+                    <h4>Task Summary</h4>
+                    <p>{{ .Summary | truncate 300 }}</p>
+                </div>
+
+                <div class="draft-content-section">
+                    <h4>Agent's Draft Plan</h4>
+                    <pre class="draft-content-pre"><code>{{ .DraftContent }}</code></pre>
+                </div>
+
+                {{ if .DraftContext }}
+                <div class="draft-context-section">
+                    <h4>Context Used</h4>
+                    <pre class="draft-context-pre"><code>{{ .DraftContext }}</code></pre>
+                </div>
+                {{ end }}
+
+                <div class="draft-actions">
+                    <div class="feedback-section">
+                        <textarea x-model="feedbackText" placeholder="Optional feedback (required for rejection)..."
+                                  class="feedback-input" rows="2"></textarea>
+                    </div>
+                    <div class="action-buttons">
+                        <button class="btn btn-approve"
+                                @click="fetch('/api/drafts/{{ .ID }}/approve', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback:feedbackText})}).then(()=>{feedbackText='';selectedDraft=null;htmx.trigger(document.body,'htmx:load')})">
+                            Approve & Execute
+                        </button>
+                        <button class="btn btn-reject"
+                                @click="if(!feedbackText){alert('Feedback is required when rejecting');return;} fetch('/api/drafts/{{ .ID }}/reject', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback:feedbackText})}).then(()=>{feedbackText='';selectedDraft=null;htmx.trigger(document.body,'htmx:load')})">
+                            Reject
+                        </button>
+                        <button class="btn btn-outline"
+                                @click="fetch('/api/tasks/{{ .ID }}/action', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dismiss'})}).then(()=>{selectedDraft=null;htmx.trigger(document.body,'htmx:load')})">
+                            Dismiss
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {{ end }}
+    </div>
+    {{ end }}
+</div>
+{{ end }}
+
+{{/* ============ DRAFT DETAIL (used for HTMX fetch of individual draft) ============ */}}
+{{ define "draft_detail" }}
+{{ if .Found }}
+<div class="draft-detail">
+    <div class="draft-detail-header">
+        <span class="badge badge-{{ .Task.Priority }}">{{ .Task.Priority }}</span>
+        <span class="draft-source">{{ .Task.Source }}</span>
+        <h3>{{ .Task.Title }}</h3>
+        {{ if gt .Task.Confidence 0 }}
+        <span class="confidence-badge confidence-{{ if ge .Task.Confidence 70 }}high{{ else if ge .Task.Confidence 40 }}medium{{ else }}low{{ end }}">
+            {{ .Task.Confidence }}% confidence
+        </span>
+        {{ end }}
+    </div>
+    <div class="draft-detail-body">
+        <pre><code>{{ .Task.DraftContent }}</code></pre>
+    </div>
+</div>
+{{ else }}
+<div class="empty-state"><p>Draft not found</p></div>
+{{ end }}
+{{ end }}
+
+{{/* ============ WORKFLOWS LIBRARY ============ */}}
+{{ define "workflows" }}
+<div class="panel-header">
+    <h2>Workflow Library</h2>
+    <span class="badge">{{ .Total }} workflows</span>
+</div>
+
+{{ if not .Workflows }}
+<div class="empty-state">
+    <p>No workflows yet.</p>
+    <p class="hint">Record a workflow from your session:<br>
+    <code>agent_workflow(operation="record", name="my-workflow")</code></p>
+    <p class="hint">Or teach one manually:<br>
+    <code>agent_workflow(operation="teach", name="debug-billing", steps=[...])</code></p>
+</div>
+{{ else }}
+<div class="workflow-grid">
+    {{ range .Workflows }}
+    <div class="workflow-card" x-data="{ expanded: false }">
+        <div class="workflow-card-header" @click="expanded = !expanded">
+            <div class="workflow-card-title">
+                <span class="workflow-name">{{ .Name }}</span>
+                <span class="workflow-version">v{{ .Version }}</span>
+                {{ if .Domain }}<span class="badge badge-domain">{{ .Domain }}</span>{{ end }}
+            </div>
+            <div class="workflow-card-meta">
+                {{ if ge (.SuccessRate) 0.0 }}
+                <span class="success-rate {{ if ge (.SuccessRate) 80.0 }}rate-high{{ else if ge (.SuccessRate) 50.0 }}rate-medium{{ else }}rate-low{{ end }}">
+                    {{ printf "%.0f" (.SuccessRate) }}%
+                </span>
+                {{ else }}
+                <span class="success-rate rate-untested">untested</span>
+                {{ end }}
+                <span class="workflow-time">{{ timeAgo .UpdatedAt }}</span>
+                <span class="expand-icon" :class="{ 'rotated': expanded }">&#9660;</span>
+            </div>
+        </div>
+        {{ if .Description }}
+        <div class="workflow-card-desc">{{ .Description }}</div>
+        {{ end }}
+        <div class="workflow-card-tags">
+            {{ range (split .Tags) }}
+            <span class="tag">{{ . }}</span>
+            {{ end }}
+        </div>
+        <div class="workflow-card-detail" x-show="expanded" x-cloak
+             hx-get="/api/workflows/{{ .Name }}" hx-trigger="click once" hx-target="find .workflow-detail-content">
+            <div class="workflow-detail-content">
+                <div class="loading-spinner">Loading...</div>
+            </div>
+        </div>
+    </div>
+    {{ end }}
+</div>
+{{ end }}
+{{ end }}
+
+{{/* ============ WORKFLOW DETAIL VIEW ============ */}}
+{{ define "workflow_detail" }}
+<div class="workflow-detail">
+    <div class="wf-info-row">
+        <span><strong>Trigger:</strong> <code>{{ .Workflow.TriggerPattern }}</code></span>
+        <span><strong>Created from:</strong> {{ .Workflow.CreatedFrom }}</span>
+        <span><strong>Runs:</strong> {{ add .Workflow.SuccessCount .Workflow.FailureCount }}
+              ({{ .Workflow.SuccessCount }} ok / {{ .Workflow.FailureCount }} fail)</span>
+    </div>
+
+    <h4>Steps ({{ len .Steps }})</h4>
+    <div class="wf-steps">
+        {{ range .Steps }}
+        <div class="wf-step">
+            <div class="wf-step-num">{{ .StepOrder }}</div>
+            <div class="wf-step-body">
+                <div class="wf-step-action">{{ .Action }}</div>
+                {{ if .ToolCall }}
+                <div class="wf-step-tool"><code>{{ .ToolCall }}</code></div>
+                {{ end }}
+                {{ if .ArgsTemplate }}
+                <div class="wf-step-args"><pre>{{ .ArgsTemplate }}</pre></div>
+                {{ end }}
+                <div class="wf-step-branch">
+                    <span class="on-success" title="On success">&#10003; {{ .OnSuccess }}</span>
+                    <span class="on-failure" title="On failure">&#10007; {{ .OnFailure }}</span>
+                </div>
+                {{ if .Notes }}<div class="wf-step-notes">{{ .Notes }}</div>{{ end }}
+            </div>
+        </div>
+        {{ end }}
+    </div>
+
+    {{ if .Executions }}
+    <h4>Recent Executions</h4>
+    <table class="wf-exec-table">
+        <thead>
+            <tr><th>Date</th><th>Outcome</th><th>Steps</th><th>Env</th><th>Notes</th></tr>
+        </thead>
+        <tbody>
+            {{ range .Executions }}
+            <tr class="exec-{{ .Outcome }}">
+                <td>{{ formatTime .StartedAt }}</td>
+                <td><span class="badge badge-{{ .Outcome }}">{{ .Outcome }}</span></td>
+                <td>{{ .StepsCompleted }}/{{ .TotalSteps }}</td>
+                <td>{{ .ContextEnv }}</td>
+                <td>{{ truncate .Notes 80 }}</td>
+            </tr>
+            {{ end }}
+        </tbody>
+    </table>
+    {{ end }}
+
+    <div class="wf-actions">
+        <button class="btn btn-secondary" hx-post="/api/workflows/{{ .Workflow.Name }}/replay"
+                hx-target="closest .workflow-detail" hx-swap="innerHTML"
+                hx-vals='{"dry_run": "true"}'>
+            Dry Run Preview
+        </button>
+    </div>
+</div>
+{{ end }}
+
+{{/* ============ WORKFLOW REPLAY RESULT ============ */}}
+{{ define "workflow_replay_result" }}
+<div class="wf-replay-result">
+    <h4>Replay: {{ .WorkflowName }} — {{ .Outcome }}</h4>
+    <p>{{ .StepsCompleted }}/{{ .TotalSteps }} steps completed</p>
+    {{ if .Notes }}<p class="replay-notes">{{ .Notes }}</p>{{ end }}
+    <div class="wf-replay-steps">
+        {{ range .StepResults }}
+        <div class="replay-step step-{{ .Status }}">
+            <span class="step-num">{{ .StepOrder }}</span>
+            <span class="step-status">[{{ .Status }}]</span>
+            <span class="step-result">{{ .Result }}</span>
+            {{ if gt .ElapsedMs 0 }}<span class="step-time">({{ .ElapsedMs }}ms)</span>{{ end }}
+        </div>
+        {{ end }}
+    </div>
+</div>
+{{ end }}
+
+{{/* ============ WORKFLOW EXECUTIONS LIST ============ */}}
+{{ define "workflow_executions" }}
+{{ if not . }}
+<div class="empty-state"><p>No executions recorded yet.</p></div>
+{{ else }}
+<table class="wf-exec-table">
+    <thead>
+        <tr><th>Date</th><th>Outcome</th><th>Steps</th><th>Notes</th></tr>
+    </thead>
+    <tbody>
+        {{ range . }}
+        <tr class="exec-{{ .Outcome }}">
+            <td>{{ formatTime .StartedAt }}</td>
+            <td><span class="badge badge-{{ .Outcome }}">{{ .Outcome }}</span></td>
+            <td>{{ .StepsCompleted }}/{{ .TotalSteps }}</td>
+            <td>{{ truncate .Notes 100 }}</td>
+        </tr>
+        {{ end }}
+    </tbody>
+</table>
+{{ end }}
+{{ end }}
+
+{{/* ============ CAUSAL PATTERNS PANEL ============ */}}
+{{ define "causal_patterns" }}
+<div class="causal-panel">
+    <div class="section-header">
+        <h3>Causal Patterns ({{ .TotalCount }} total)</h3>
+    </div>
+
+    {{ if .IfThen }}
+    <div class="pattern-section">
+        <h4 class="pattern-type-header">If-Then Rules</h4>
+        <div class="pattern-grid">
+            {{ range .IfThen }}
+            <div class="pattern-card pattern-if-then">
+                <div class="pattern-meta">
+                    <span class="badge badge-{{ .ConfidenceLabel }}">{{ .ConfidenceLabel }}</span>
+                    <span class="pattern-conf">{{ printf "%.0f" (multiply .Confidence 100) }}%</span>
+                    <span class="pattern-occ">{{ .Occurrences }}x</span>
+                </div>
+                <div class="pattern-when"><strong>When:</strong> {{ truncate .Condition 200 }}</div>
+                <div class="pattern-then"><strong>Then:</strong> {{ truncate .Outcome 200 }}</div>
+                {{ if .Domain }}<div class="pattern-domain">Domain: {{ .Domain }}</div>{{ end }}
+            </div>
+            {{ end }}
+        </div>
+    </div>
+    {{ end }}
+
+    {{ if .Resolution }}
+    <div class="pattern-section">
+        <h4 class="pattern-type-header">Resolution Patterns</h4>
+        <div class="pattern-grid">
+            {{ range .Resolution }}
+            <div class="pattern-card pattern-resolution">
+                <div class="pattern-meta">
+                    <span class="badge badge-{{ .ConfidenceLabel }}">{{ .ConfidenceLabel }}</span>
+                    <span class="pattern-conf">{{ printf "%.0f" (multiply .Confidence 100) }}%</span>
+                </div>
+                <div class="pattern-when"><strong>Issue:</strong> {{ truncate .Condition 200 }}</div>
+                <div class="pattern-then"><strong>Fix:</strong> {{ truncate .Outcome 200 }}</div>
+            </div>
+            {{ end }}
+        </div>
+    </div>
+    {{ end }}
+
+    {{ if .Correlation }}
+    <div class="pattern-section">
+        <h4 class="pattern-type-header">Correlated Events</h4>
+        <div class="pattern-grid">
+            {{ range .Correlation }}
+            <div class="pattern-card pattern-correlation">
+                <div class="pattern-when">{{ truncate .Condition 200 }}</div>
+                <div class="pattern-then">{{ truncate .Outcome 200 }}</div>
+            </div>
+            {{ end }}
+        </div>
+    </div>
+    {{ end }}
+
+    {{ if .Anti }}
+    <div class="pattern-section">
+        <h4 class="pattern-type-header">Anti-Patterns (Things That Don't Work)</h4>
+        <div class="pattern-grid">
+            {{ range .Anti }}
+            <div class="pattern-card pattern-anti">
+                <div class="pattern-meta">
+                    <span class="badge badge-anti">avoid</span>
+                </div>
+                <div class="pattern-when"><strong>Attempted:</strong> {{ truncate .Condition 200 }}</div>
+                <div class="pattern-then"><strong>Reason:</strong> {{ truncate .Outcome 200 }}</div>
+            </div>
+            {{ end }}
+        </div>
+    </div>
+    {{ end }}
+
+    {{ if eq .TotalCount 0 }}
+    <div class="empty-state">
+        <p>No causal patterns extracted yet.</p>
+        <p class="empty-hint">Patterns are extracted during evolution cycles from root-cause findings, resolution sequences, and feedback signals.</p>
+    </div>
+    {{ end }}
+</div>
+{{ end }}
+
+{{/* ============ CONFIDENCE SCORES PANEL ============ */}}
+{{ define "confidence_scores" }}
+<div class="confidence-panel">
+    <div class="section-header">
+        <h3>Domain Confidence Scores</h3>
+        <p class="section-sub">Determines agent autonomy level per domain</p>
+    </div>
+
+    {{ if .Scores }}
+    <div class="confidence-grid">
+        {{ range .Scores }}
+        <div class="confidence-card action-{{ .RecommendedAction }}">
+            <div class="conf-header">
+                <h4>{{ .Domain }}</h4>
+                <span class="conf-action badge badge-{{ .RecommendedAction }}">{{ .RecommendedAction }}</span>
+            </div>
+            <div class="conf-bar-container">
+                <div class="conf-bar" style="width: {{ printf "%.0f" (multiply .CompositeScore 100) }}%"></div>
+                <span class="conf-pct">{{ printf "%.0f" (multiply .CompositeScore 100) }}%</span>
+            </div>
+            <div class="conf-details">
+                <div class="conf-detail"><span>Findings:</span> <strong>{{ .FindingsCount }}</strong></div>
+                <div class="conf-detail"><span>Approval:</span> <strong>{{ printf "%.0f" (multiply .FeedbackRatio 100) }}%</strong></div>
+                <div class="conf-detail"><span>Workflow:</span> <strong>{{ printf "%.0f" (multiply .WorkflowSuccess 100) }}%</strong></div>
+                <div class="conf-detail"><span>Familiarity:</span> <strong>{{ printf "%.0f" (multiply .EnvFamiliarity 100) }}%</strong></div>
+            </div>
+        </div>
+        {{ end }}
+    </div>
+    <div class="conf-legend">
+        <span class="conf-legend-item"><span class="badge badge-autonomous">autonomous</span> proceed without asking (90%+)</span>
+        <span class="conf-legend-item"><span class="badge badge-suggest">suggest</span> recommend then proceed (60-90%)</span>
+        <span class="conf-legend-item"><span class="badge badge-ask_first">ask_first</span> always ask user (&lt;60%)</span>
+    </div>
+    {{ else }}
+    <div class="empty-state">
+        <p>No confidence data available yet.</p>
+        <p class="empty-hint">Confidence scores build automatically from findings, feedback, and workflow results.</p>
+    </div>
+    {{ end }}
+</div>
+{{ end }}
+
+{{/* ============ EVOLUTION DIFF PANEL ============ */}}
+{{ define "evolution_diff" }}
+<div class="diff-panel">
+    <div class="section-header">
+        <h3>Evolution Diff</h3>
+        <p class="section-sub">Changes between consecutive evolution cycles</p>
+    </div>
+
+    {{ if .HasDiff }}
+    <div class="diff-summary">
+        <div class="diff-period">
+            {{ formatTime .Diff.PrevSnapshot.CreatedAt }} &rarr; {{ formatTime .Diff.CurrSnapshot.CreatedAt }}
+        </div>
+        <div class="diff-stats">
+            <div class="diff-stat">
+                <span class="diff-label">Causal Patterns</span>
+                <span class="diff-value">{{ .Diff.PrevSnapshot.CausalCount }} &rarr; {{ .Diff.CurrSnapshot.CausalCount }}
+                    {{ if gt .Diff.CausalDelta 0 }}<span class="diff-positive">+{{ .Diff.CausalDelta }}</span>{{ end }}
+                    {{ if lt .Diff.CausalDelta 0 }}<span class="diff-negative">{{ .Diff.CausalDelta }}</span>{{ end }}
+                </span>
+            </div>
+            <div class="diff-stat">
+                <span class="diff-label">Anti-Patterns</span>
+                <span class="diff-value">{{ .Diff.PrevSnapshot.AntiCount }} &rarr; {{ .Diff.CurrSnapshot.AntiCount }}
+                    {{ if gt .Diff.AntiDelta 0 }}<span class="diff-positive">+{{ .Diff.AntiDelta }}</span>{{ end }}
+                    {{ if lt .Diff.AntiDelta 0 }}<span class="diff-negative">{{ .Diff.AntiDelta }}</span>{{ end }}
+                </span>
+            </div>
+        </div>
+
+        {{ if .Diff.NewTopics }}
+        <div class="diff-topics">
+            <h4>New Topics</h4>
+            <div class="diff-tags">
+                {{ range .Diff.NewTopics }}<span class="badge badge-new">{{ . }}</span>{{ end }}
+            </div>
+        </div>
+        {{ end }}
+
+        {{ if .Diff.RemovedTopics }}
+        <div class="diff-topics">
+            <h4>Faded Topics</h4>
+            <div class="diff-tags">
+                {{ range .Diff.RemovedTopics }}<span class="badge badge-faded">{{ . }}</span>{{ end }}
+            </div>
+        </div>
+        {{ end }}
+
+        {{ if .Diff.ConfChanges }}
+        <div class="diff-confidence">
+            <h4>Confidence Changes</h4>
+            <table class="diff-table">
+                <thead><tr><th>Domain</th><th>Before</th><th>After</th><th>Delta</th></tr></thead>
+                <tbody>
+                    {{ range .Diff.ConfChanges }}
+                    <tr>
+                        <td>{{ .Domain }}</td>
+                        <td>{{ printf "%.0f" (multiply .PrevScore 100) }}%</td>
+                        <td>{{ printf "%.0f" (multiply .CurrScore 100) }}%</td>
+                        <td class="{{ if gt .Delta 0.0 }}diff-positive{{ else }}diff-negative{{ end }}">
+                            {{ if gt .Delta 0.0 }}+{{ end }}{{ printf "%.0f" (multiply .Delta 100) }}%
+                        </td>
+                    </tr>
+                    {{ end }}
+                </tbody>
+            </table>
+        </div>
+        {{ end }}
+    </div>
+    {{ else }}
+    <div class="empty-state">
+        <p>No evolution diff available yet.</p>
+        <p class="empty-hint">Need at least 2 evolution cycles to generate a diff. Force an evolution via the agent_evolve tool.</p>
+    </div>
+    {{ end }}
+
+    {{ if .Snapshots }}
+    <div class="diff-history">
+        <h4>Snapshot History</h4>
+        <table class="diff-table">
+            <thead><tr><th>Time</th><th>Causal</th><th>Anti</th><th>Identity Hash</th></tr></thead>
+            <tbody>
+                {{ range .Snapshots }}
+                <tr>
+                    <td>{{ timeAgo .CreatedAt }}</td>
+                    <td>{{ .CausalCount }}</td>
+                    <td>{{ .AntiCount }}</td>
+                    <td class="mono">{{ truncate .IdentityHash 12 }}</td>
+                </tr>
+                {{ end }}
+            </tbody>
+        </table>
+    </div>
+    {{ end }}
 </div>
 {{ end }}

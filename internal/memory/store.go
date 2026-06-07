@@ -899,6 +899,24 @@ func (s *Store) SnoozeDaemonTask(id string, until time.Time) error {
 	return err
 }
 
+// ApproveDaemonTask moves a task to "approved" status with feedback.
+func (s *Store) ApproveDaemonTask(id, feedback string) error {
+	now := time.Now().UTC()
+	_, err := s.db.Exec(`
+		UPDATE daemon_tasks SET status = 'approved', feedback = ?, acted_at = ?, updated_at = ?
+		WHERE id = ?`, feedback, now, now, id)
+	return err
+}
+
+// RejectDaemonTask moves a task to "rejected" status with feedback.
+func (s *Store) RejectDaemonTask(id, feedback string) error {
+	now := time.Now().UTC()
+	_, err := s.db.Exec(`
+		UPDATE daemon_tasks SET status = 'rejected', feedback = ?, acted_at = ?, updated_at = ?
+		WHERE id = ?`, feedback, now, now, id)
+	return err
+}
+
 // CountDaemonTasksByStatus returns task counts grouped by status.
 func (s *Store) CountDaemonTasksByStatus() (map[string]int, error) {
 	rows, err := s.db.Query(`SELECT status, COUNT(*) FROM daemon_tasks GROUP BY status`)
