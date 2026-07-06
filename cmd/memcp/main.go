@@ -176,20 +176,27 @@ func runStandalone(cmd *cobra.Command, args []string) error {
 	// HTTP Gateway
 	isHTTP, _ := cmd.Flags().GetBool("http")
 	if isHTTP || cfg.Gateway.Enabled {
-		gw := gateway.NewServer(cfg.Gateway, eng.Store, eng.MemMgr, eng.Persona, eng.EvoEngine)
+		lock, ok := gateway.TryAcquireGatewayLock(dataDir)
+		if !ok {
+			slog.Warn("Another memcp gateway is running, skipping HTTP Gateway")
+		} else {
+			defer lock.Release()
 
-		if d != nil && siteWebhookFn != nil {
-			if handler := siteWebhookFn(cfg, d); handler != nil {
-				gw.SetWebhookHandler("/webhook/bitbucket", handler)
+			gw := gateway.NewServer(cfg.Gateway, eng.Store, eng.MemMgr, eng.Persona, eng.EvoEngine)
+
+			if d != nil && siteWebhookFn != nil {
+				if handler := siteWebhookFn(cfg, d); handler != nil {
+					gw.SetWebhookHandler("/webhook/bitbucket", handler)
+				}
 			}
+
+			go func() {
+				if err := gw.Start(); err != nil && err != http.ErrServerClosed {
+					slog.Error("gateway start failed", "error", err)
+					os.Exit(1)
+				}
+			}()
 		}
-
-		go func() {
-			if err := gw.Start(); err != nil && err != http.ErrServerClosed {
-				slog.Error("gateway start failed", "error", err)
-				os.Exit(1)
-			}
-		}()
 	}
 
 	// MCP server
