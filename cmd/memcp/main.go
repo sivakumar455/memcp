@@ -1,6 +1,6 @@
 // memcp is an agent memory system for MCP (Model Context Protocol).
-// It provides persistent memory, persona/soul files, skill evolution,
-// and optional background daemon capabilities for AI coding assistants.
+// It provides persistent memory, persona/soul files, and skill evolution
+// for AI coding assistants.
 package main
 
 import (
@@ -16,44 +16,29 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sivakumar455/memcp/internal/config"
-	"github.com/sivakumar455/memcp/internal/daemon"
 	"github.com/sivakumar455/memcp/internal/embedding"
 	"github.com/sivakumar455/memcp/internal/engine"
 	"github.com/sivakumar455/memcp/internal/gateway"
 	"github.com/sivakumar455/memcp/internal/logger"
 	mcpserver "github.com/sivakumar455/memcp/internal/mcp"
 	"github.com/sivakumar455/memcp/internal/memory"
-	"github.com/sivakumar455/memcp/internal/observation"
-	"github.com/sivakumar455/memcp/internal/shim"
 	"github.com/sivakumar455/memcp/internal/webui"
-
-	// Upstream extension (public example)
-	extWebhook "github.com/sivakumar455/memcp/extensions/webhook"
 )
 
 var Version = "dev"
-
-// Extension hook points — set by extensions_site.go (build tag: site)
-var (
-	siteRegisterFn func(d *daemon.Daemon, cfg *config.Config)
-	siteWebhookFn  func(cfg *config.Config, d *daemon.Daemon) http.Handler
-)
 
 func main() {
 	rootCmd := &cobra.Command{
 		Use:   "memcp",
 		Short: "Agent memory system for MCP",
-		Long: `memcp provides persistent memory, persona/soul files, skill evolution,
-and background task management for AI coding assistants via MCP.`,
+		Long: `memcp provides persistent memory, persona/soul files, and skill evolution
+for AI coding assistants via MCP.`,
 		RunE: runStandalone,
 		Args: cobra.ArbitraryArgs,
 	}
 
 	rootCmd.Flags().String("config", "", "Config name (overrides MEMCP_CONFIG env var)")
 	rootCmd.Flags().String("data-dir", "", "Data directory (overrides MEMCP_DATA_DIR env var)")
-	rootCmd.Flags().Bool("daemon", false, "Enable daemon add-on (background task polling)")
-	rootCmd.Flags().Bool("shim", false, "Run in shim mode (transparent observation)")
-	rootCmd.Flags().String("name", "", "Backend name for shim mode")
 	rootCmd.Flags().Bool("http", false, "Start the HTTP Gateway server on 127.0.0.1:8787")
 
 	versionCmd := &cobra.Command{
@@ -112,26 +97,6 @@ func runStandalone(cmd *cobra.Command, args []string) error {
 
 	logger.Setup(cfg.Logging.Level, cfg.Logging.Dir)
 
-	// Shim mode
-	isShim, _ := cmd.Flags().GetBool("shim")
-	if isShim {
-		backendName, _ := cmd.Flags().GetString("name")
-		if backendName == "" && len(args) > 0 {
-			backendName = args[0]
-		}
-
-		slog.Info("memcp starting", "version", Version, "mode", "shim", "backend", backendName)
-
-		eng, err := engine.NewObserverOnly(cfg)
-		if err != nil {
-			return fmt.Errorf("initializing observer engine: %w", err)
-		}
-		defer eng.Close()
-
-		obs := observation.New(eng.Store, eng.MemMgr, cfg.Observation, nil)
-		return shim.RunShim(args, obs, backendName)
-	}
-
 	slog.Info("memcp starting", "version", Version, "mode", "standalone")
 
 	eng, err := engine.New(cfg)
@@ -139,39 +104,6 @@ func runStandalone(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("initializing engine: %w", err)
 	}
 	defer eng.Close()
-
-	// Daemon mode
-	isDaemon, _ := cmd.Flags().GetBool("daemon")
-	var d *daemon.Daemon
-	if isDaemon || cfg.Daemon.Enabled || os.Getenv("MEMCP_DAEMON") == "true" {
-		lock, ok := daemon.TryAcquireDaemonLock(dataDir)
-		if !ok {
-			slog.Warn("Another memcp daemon is running, skipping daemon scheduler")
-		} else {
-			defer lock.Release()
-
-			saveFn := func(key, content, tags string, importance int) error {
-				_, err := eng.MemMgr.SaveExplicit(key, content, tags, importance, "", "daemon", "daemon")
-				return err
-			}
-
-			d = daemon.New(cfg.Daemon, eng.Store, saveFn)
-
-			registerExtensions(d, cfg)
-
-			ctx := context.Background()
-			if err := d.Start(ctx); err != nil {
-				slog.Error("daemon start failed", "error", err)
-			} else {
-				defer d.Stop()
-
-				eng.TaskSummaryFn = func() string {
-					s, _ := d.TaskStore().PendingSummary(10)
-					return s
-				}
-			}
-		}
-	}
 
 	// HTTP Gateway
 	isHTTP, _ := cmd.Flags().GetBool("http")
@@ -184,12 +116,6 @@ func runStandalone(cmd *cobra.Command, args []string) error {
 
 			gw := gateway.NewServer(cfg.Gateway, eng.Store, eng.MemMgr, eng.Persona, eng.EvoEngine)
 
-			if d != nil && siteWebhookFn != nil {
-				if handler := siteWebhookFn(cfg, d); handler != nil {
-					gw.SetWebhookHandler("/webhook/bitbucket", handler)
-				}
-			}
-
 			go func() {
 				if err := gw.Start(); err != nil && err != http.ErrServerClosed {
 					slog.Error("gateway start failed", "error", err)
@@ -201,11 +127,6 @@ func runStandalone(cmd *cobra.Command, args []string) error {
 
 	// MCP server
 	srv := mcpserver.New(eng, Version)
-
-	if d != nil {
-		srv.RegisterTaskTools()
-	}
-
 	srv.RegisterWorkflowTools()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -220,17 +141,6 @@ func runStandalone(cmd *cobra.Command, args []string) error {
 	}()
 
 	return srv.Run(ctx)
-}
-
-// registerExtensions conditionally registers extension watchers based on config.
-func registerExtensions(d *daemon.Daemon, cfg *config.Config) {
-	// Webhook is always available (upstream example extension).
-	_ = extWebhook.NewWatcher
-
-	// Site extensions — populated at compile time via build tags (see extensions_site.go).
-	if siteRegisterFn != nil {
-		siteRegisterFn(d, cfg)
-	}
 }
 
 func runReindex(cmd *cobra.Command, args []string) error {
@@ -365,16 +275,6 @@ func runDashboard(cmd *cobra.Command, args []string) error {
 	srv.SetPersona(eng.Persona)
 	srv.SetEvolution(eng.EvoEngine)
 	srv.SetWorkflows(eng.Workflows)
-
-	// Always create a read-only daemon handle so the dashboard can show tasks
-	// from the shared SQLite DB, regardless of whether a daemon process is running.
-	saveFn := func(key, content, tags string, importance int) error {
-		_, err := eng.MemMgr.SaveExplicit(key, content, tags, importance, "", "daemon", "daemon")
-		return err
-	}
-	d := daemon.New(cfg.Daemon, eng.Store, saveFn)
-	srv.SetDaemon(d)
-	slog.Info("dashboard: task store connected (read-only, tasks populated by daemon process)")
 
 	addr := "127.0.0.1:8788"
 	fmt.Printf("\n  memcp dashboard → http://%s\n\n", addr)
