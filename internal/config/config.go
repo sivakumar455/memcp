@@ -20,7 +20,6 @@ type Config struct {
 	Profile     ProfileConfig     `mapstructure:"profile"`
 	Context     ContextConfig     `mapstructure:"context"`
 	Skills      SkillsConfig      `mapstructure:"skills"`
-	Daemon      DaemonConfig      `mapstructure:"daemon"`
 	Gateway     GatewayConfig     `mapstructure:"gateway"`
 }
 
@@ -106,153 +105,6 @@ type SkillsConfig struct {
 type DomainRouting struct {
 	ToolPrefixes map[string]string `mapstructure:"tool_prefixes"`
 	TagMapping   map[string]string `mapstructure:"tag_mapping"`
-}
-
-// DaemonConfig holds options for background polling and watchers.
-type DaemonConfig struct {
-	Enabled     bool              `mapstructure:"enabled"`
-	Interval    int               `mapstructure:"interval"`
-	Watchers    WatchersConfig    `mapstructure:"watchers"`
-	Rules       []ClassifierRule  `mapstructure:"rules"`
-	Gateway     DaemonGateway     `mapstructure:"gateway"`
-	Cleanup     CleanupConfig     `mapstructure:"cleanup"`
-	CursorAgent CursorAgentConfig `mapstructure:"cursor_agent"`
-}
-
-// WatchersConfig groups all daemon watcher configurations.
-type WatchersConfig struct {
-	Jira      JiraWatcherConfig      `mapstructure:"jira"`
-	Email     EmailWatcherConfig     `mapstructure:"email"`
-	Teams     TeamsWatcherConfig     `mapstructure:"teams"`
-	Bitbucket BitbucketWatcherConfig `mapstructure:"bitbucket"`
-}
-
-// JiraFilter is a named, toggleable JQL query with optional metadata.
-type JiraFilter struct {
-	Enabled  bool   `mapstructure:"enabled"`
-	JQL      string `mapstructure:"jql"`
-	Label    string `mapstructure:"label"`
-	Priority string `mapstructure:"priority"`
-}
-
-// JiraWatcherConfig configures the Jira polling watcher.
-type JiraWatcherConfig struct {
-	Enabled       bool                  `mapstructure:"enabled"`
-	Interval      int                   `mapstructure:"interval"`
-	Command       string                `mapstructure:"command"`
-	Args          []string              `mapstructure:"args"`
-	Env           map[string]string     `mapstructure:"env"`
-	JQL           string                `mapstructure:"jql"`
-	JQLFilters    []string              `mapstructure:"jql_filters"`
-	Filters       map[string]JiraFilter `mapstructure:"filters"`
-	ProjectFilter []string              `mapstructure:"project_filter"`
-}
-
-// ResolvedFilters returns the list of named filters to execute.
-// Priority: filters map > jql_filters list > single jql field > default.
-func (c JiraWatcherConfig) ResolvedFilters() []JiraFilter {
-	if len(c.Filters) > 0 {
-		var result []JiraFilter
-		for name, f := range c.Filters {
-			if !f.Enabled {
-				continue
-			}
-			if f.Label == "" {
-				f.Label = name
-			}
-			result = append(result, f)
-		}
-		if len(result) > 0 {
-			return result
-		}
-	}
-	if len(c.JQLFilters) > 0 {
-		result := make([]JiraFilter, len(c.JQLFilters))
-		for i, jql := range c.JQLFilters {
-			result[i] = JiraFilter{Enabled: true, JQL: jql, Label: fmt.Sprintf("filter_%d", i+1)}
-		}
-		return result
-	}
-	if c.JQL != "" {
-		return []JiraFilter{{Enabled: true, JQL: c.JQL, Label: "default"}}
-	}
-	return []JiraFilter{{Enabled: true, JQL: "assignee = currentUser() AND updated >= -5m ORDER BY updated DESC", Label: "default"}}
-}
-
-// EmailWatcherConfig configures the email polling watcher.
-type EmailWatcherConfig struct {
-	Enabled    bool              `mapstructure:"enabled"`
-	Interval   int               `mapstructure:"interval"`
-	Command    string            `mapstructure:"command"`
-	Args       []string          `mapstructure:"args"`
-	Env        map[string]string `mapstructure:"env"`
-	DigestPath string            `mapstructure:"digest_path"`
-}
-
-// TeamsWatcherConfig configures the MS Teams polling watcher.
-type TeamsWatcherConfig struct {
-	Enabled       bool     `mapstructure:"enabled"`
-	Interval      int      `mapstructure:"interval"`
-	GraphEndpoint string   `mapstructure:"graph_endpoint"`
-	PollChats     bool     `mapstructure:"poll_chats"`
-	PollChannels  []string `mapstructure:"poll_channels"`
-}
-
-// BitbucketWatcherConfig configures the Bitbucket PR polling watcher.
-type BitbucketWatcherConfig struct {
-	Enabled       bool                   `mapstructure:"enabled"`
-	Interval      int                    `mapstructure:"interval"`
-	Command       string                 `mapstructure:"command"`
-	Args          []string               `mapstructure:"args"`
-	Env           map[string]string      `mapstructure:"env"`
-	BaseURL       string                 `mapstructure:"base_url"`
-	Token         string                 `mapstructure:"token"`
-	ProjectFilter []string               `mapstructure:"project_filter"`
-	RepoFilter    []string               `mapstructure:"repo_filter"`
-	IncludeDiff   bool                   `mapstructure:"include_diff"`
-	MaxDiffLines  int                    `mapstructure:"max_diff_lines"`
-	Webhook       BitbucketWebhookConfig `mapstructure:"webhook"`
-}
-
-// BitbucketWebhookConfig controls inbound Bitbucket webhook processing.
-type BitbucketWebhookConfig struct {
-	Enabled bool   `mapstructure:"enabled"`
-	Secret  string `mapstructure:"secret"`
-}
-
-// ClassifierRule defines a classification rule for daemon events.
-type ClassifierRule struct {
-	Match    RuleMatch `mapstructure:"match"`
-	Priority string    `mapstructure:"priority"`
-	Action   string    `mapstructure:"action"`
-}
-
-// RuleMatch defines conditions for matching daemon events.
-type RuleMatch struct {
-	Source  string `mapstructure:"source"`
-	Field   string `mapstructure:"field"`
-	Value   string `mapstructure:"value"`
-	Pattern string `mapstructure:"pattern"`
-}
-
-// DaemonGateway configures the daemon HTTP API server.
-type DaemonGateway struct {
-	Host string `mapstructure:"host"`
-	Port int    `mapstructure:"port"`
-}
-
-// CleanupConfig controls automatic task cleanup.
-type CleanupConfig struct {
-	MaxAgeDays int  `mapstructure:"max_age_days"`
-	RunOnStart bool `mapstructure:"run_on_start"`
-}
-
-// CursorAgentConfig controls the Cursor CLI agent integration.
-type CursorAgentConfig struct {
-	Enabled    bool   `mapstructure:"enabled"`
-	CursorPath string `mapstructure:"cursor_path"`
-	Timeout    int    `mapstructure:"timeout"`
-	WorkDir    string `mapstructure:"work_dir"`
 }
 
 // GatewayConfig holds options for the HTTP API server.
@@ -414,12 +266,6 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("skills.auto_evolve", true)
 	v.SetDefault("skills.max_patterns_per_skill", 20)
 	v.SetDefault("skills.max_chars_per_skill", 15000)
-
-	// Daemon
-	v.SetDefault("daemon.enabled", false)
-	v.SetDefault("daemon.interval", 300)
-	v.SetDefault("daemon.cleanup.max_age_days", 30)
-	v.SetDefault("daemon.cleanup.run_on_start", true)
 
 	// Gateway
 	v.SetDefault("gateway.enabled", false)

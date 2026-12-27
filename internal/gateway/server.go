@@ -1,8 +1,9 @@
-// Package gateway implements an HTTP API layer for external access to memory and tasks.
+// Package gateway implements an HTTP API layer for external access to memory.
 package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -23,8 +24,6 @@ type Server struct {
 	memMgr  *engine.MemoryManager
 	pLoader *persona.Loader
 	evoEng  *evolution.Engine
-
-	webhookHandler http.Handler // optional: external webhook handler
 }
 
 // NewServer initializes the HTTP gateway.
@@ -52,20 +51,22 @@ func NewServer(cfg config.GatewayConfig, store *memory.Store, memMgr *engine.Mem
 	return s
 }
 
-// SetWebhookHandler registers an external webhook handler at the given path.
-func (s *Server) SetWebhookHandler(path string, handler http.Handler) {
-	s.webhookHandler = handler
-	s.mux.Handle("POST "+path, handler)
-	slog.Info("webhook handler registered", "path", path)
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
 }
 
 func (s *Server) setupRoutes() {
-	// Daemon endpoints
 	s.mux.HandleFunc("GET /health", s.handleHealth)
-	s.mux.HandleFunc("GET /tasks", s.handleGetTasks)
-	s.mux.HandleFunc("GET /tasks/count", s.handleTasksCount)
-	s.mux.HandleFunc("GET /tasks/{id}", s.handleGetTask)
-	s.mux.HandleFunc("POST /tasks/{id}/action", s.handleTaskAction)
 
 	// Memory endpoints
 	s.mux.HandleFunc("POST /memory/recall", s.handleMemoryRecall)

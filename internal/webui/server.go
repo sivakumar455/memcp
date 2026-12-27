@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sivakumar455/memcp/internal/config"
-	"github.com/sivakumar455/memcp/internal/daemon"
 	"github.com/sivakumar455/memcp/internal/evolution"
 	"github.com/sivakumar455/memcp/internal/evolution/causal"
 	"github.com/sivakumar455/memcp/internal/memory"
@@ -32,12 +31,11 @@ var staticFS embed.FS
 type Server struct {
 	cfg        *config.Config
 	store      *memory.Store
-	persona    *persona.Loader
-	evoEngine  *evolution.Engine
-	daemon     *daemon.Daemon
-	workflows  *workflow.Store
-	mux        *http.ServeMux
-	tmpl       *template.Template
+	persona   *persona.Loader
+	evoEngine *evolution.Engine
+	workflows *workflow.Store
+	mux       *http.ServeMux
+	tmpl      *template.Template
 }
 
 // NewServer creates a new web dashboard server.
@@ -124,9 +122,6 @@ func (s *Server) SetPersona(p *persona.Loader) { s.persona = p }
 // SetEvolution injects the evolution engine for stats and force-trigger.
 func (s *Server) SetEvolution(e *evolution.Engine) { s.evoEngine = e }
 
-// SetDaemon injects the daemon for task queue access.
-func (s *Server) SetDaemon(d *daemon.Daemon) { s.daemon = d }
-
 // SetWorkflows injects the workflow store for workflow dashboard access.
 func (s *Server) SetWorkflows(wf *workflow.Store) { s.workflows = wf }
 
@@ -174,13 +169,6 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	tasksPending := 0
 	tasksTotal := 0
 	draftsCount := 0
-	if s.daemon != nil {
-		if counts, err := s.daemon.TaskStore().Counts(); err == nil {
-			tasksPending = counts.Pending
-			tasksTotal = counts.Total
-			draftsCount = counts.Draft
-		}
-	}
 
 	workflowsCount := 0
 	if s.workflows != nil {
@@ -223,133 +211,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 // --- Task Queue Panel ---
 
-type TaskGroup struct {
-	Source string
-	Label  string
-	Icon   string
-	Tasks  []daemon.Task
-}
-
 type TasksData struct {
-	Tasks   []daemon.Task
-	Groups  []TaskGroup
-	Counts  daemon.TaskCounts
-	Filter  string
-	HasMore bool
+	Filter string
 }
 
 func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
-	data := TasksData{Filter: "pending"}
-
-	if s.daemon == nil {
-		s.renderPartial(w, "tasks", data)
-		return
-	}
-
-	statusFilter := r.URL.Query().Get("status")
-	if statusFilter == "" {
-		statusFilter = "pending"
-	}
-	data.Filter = statusFilter
-
-	filter := daemon.TaskFilter{Limit: 50}
-	if statusFilter != "all" {
-		filter.Status = statusFilter
-	}
-
-	tasks, err := s.daemon.TaskStore().List(filter)
-	if err == nil {
-		data.Tasks = tasks
-		data.Groups = groupTasksBySource(tasks)
-	}
-
-	counts, err := s.daemon.TaskStore().Counts()
-	if err == nil {
-		data.Counts = counts
-	}
-
-	s.renderPartial(w, "tasks", data)
-}
-
-func groupTasksBySource(tasks []daemon.Task) []TaskGroup {
-	sourceOrder := []string{}
-	bySource := map[string][]daemon.Task{}
-	for _, t := range tasks {
-		if _, exists := bySource[t.Source]; !exists {
-			sourceOrder = append(sourceOrder, t.Source)
-		}
-		bySource[t.Source] = append(bySource[t.Source], t)
-	}
-
-	labels := map[string]string{
-		"jira":      "JIRA Tickets",
-		"bitbucket": "Bitbucket PRs",
-		"email":     "Emails",
-		"teams":     "Teams Messages",
-	}
-	icons := map[string]string{
-		"jira":      "ticket",
-		"bitbucket": "git-pull-request",
-		"email":     "mail",
-		"teams":     "message-circle",
-	}
-
-	var groups []TaskGroup
-	for _, src := range sourceOrder {
-		label := labels[src]
-		if label == "" {
-			label = strings.Title(src)
-		}
-		icon := icons[src]
-		if icon == "" {
-			icon = "inbox"
-		}
-		groups = append(groups, TaskGroup{
-			Source: src,
-			Label:  label,
-			Icon:   icon,
-			Tasks:  bySource[src],
-		})
-	}
-	return groups
+	s.renderPartial(w, "tasks", TasksData{Filter: "pending"})
 }
 
 func (s *Server) handleTaskAction(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var req struct {
-		Action string `json:"action"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid body"}`, http.StatusBadRequest)
-		return
-	}
-	if s.daemon == nil {
-		http.Error(w, `{"error":"daemon not active"}`, http.StatusServiceUnavailable)
-		return
-	}
-
-	var err error
-	switch req.Action {
-	case "dismiss":
-		err = s.daemon.TaskStore().UpdateStatus(id, "dismissed", "dismissed from dashboard")
-	case "complete":
-		err = s.daemon.TaskStore().UpdateStatus(id, "completed", "marked complete from dashboard")
-	case "snooze":
-		until := time.Now().Add(1 * time.Hour)
-		err = s.daemon.TaskStore().Snooze(id, until)
-	default:
-		http.Error(w, `{"error":"unknown action"}`, http.StatusBadRequest)
-		return
-	}
-
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	writeJSONErr(w, http.StatusGone, "daemon tasks moved out of memcp")
 }
 
 // --- Timeline Panel ---
@@ -398,23 +269,6 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 				Timestamp: f.UpdatedAt,
 				CSS:       "timeline-finding",
 			})
-		}
-	}
-
-	// Recent tasks
-	if s.daemon != nil {
-		if tasks, err := s.daemon.TaskStore().List(daemon.TaskFilter{Limit: 10}); err == nil {
-			for _, t := range tasks {
-				entries = append(entries, TimelineEntry{
-					Type:      "task",
-					Icon:      "inbox",
-					Title:     fmt.Sprintf("[%s] %s", t.Source, t.Title),
-					Detail:    truncateStr(t.Summary, 80),
-					TimeAgo:   timeSince(t.CreatedAt),
-					Timestamp: t.CreatedAt,
-					CSS:       "timeline-task",
-				})
-			}
 		}
 	}
 
@@ -592,113 +446,22 @@ func (s *Server) handlePersona(w http.ResponseWriter, r *http.Request) {
 	s.renderPartial(w, "persona", data)
 }
 
-// --- Draft Review Panel ---
-
-type DraftsData struct {
-	Drafts []daemon.Task
-	Count  int
-}
+// --- Draft Review Panel (daemon removed) ---
 
 func (s *Server) handleDrafts(w http.ResponseWriter, r *http.Request) {
-	data := DraftsData{}
-	if s.daemon == nil {
-		s.renderPartial(w, "drafts", data)
-		return
-	}
-	drafts, err := s.daemon.TaskStore().List(daemon.TaskFilter{Status: daemon.StatusDraft, Limit: 50})
-	if err == nil {
-		data.Drafts = drafts
-		data.Count = len(drafts)
-	}
-	s.renderPartial(w, "drafts", data)
-}
-
-type DraftDetailData struct {
-	Task    *daemon.Task
-	Found   bool
-	Context map[string]interface{}
+	s.renderPartial(w, "drafts", struct{ Count int }{})
 }
 
 func (s *Server) handleDraftDetail(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	data := DraftDetailData{}
-
-	if s.daemon == nil {
-		s.renderPartial(w, "draft_detail", data)
-		return
-	}
-
-	task, err := s.daemon.TaskStore().Get(id)
-	if err == nil && task != nil {
-		data.Task = task
-		data.Found = true
-		if task.DraftContext != "" {
-			json.Unmarshal([]byte(task.DraftContext), &data.Context)
-		}
-	}
-	s.renderPartial(w, "draft_detail", data)
+	s.renderPartial(w, "draft_detail", struct{ Found bool }{})
 }
 
 func (s *Server) handleDraftApprove(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var req struct {
-		Feedback string `json:"feedback"`
-	}
-	json.NewDecoder(r.Body).Decode(&req)
-
-	if s.daemon == nil {
-		http.Error(w, `{"error":"daemon not active"}`, http.StatusServiceUnavailable)
-		return
-	}
-
-	if err := s.daemon.TaskStore().Approve(id, req.Feedback); err != nil {
-		writeJSONErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// Save feedback to memory for evolution learning
-	if task, err := s.daemon.TaskStore().Get(id); err == nil && task != nil {
-		s.daemon.Scheduler().SaveFeedbackToMemory(*task)
-
-		// Auto-execute approved task
-		if err := s.daemon.Scheduler().ExecuteApproved(id); err != nil {
-			slog.Warn("Auto-execute after approval failed", "id", id, "error", err)
-		}
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "approved"})
+	writeJSONErr(w, http.StatusGone, "daemon drafts moved out of memcp")
 }
 
 func (s *Server) handleDraftReject(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var req struct {
-		Feedback string `json:"feedback"`
-	}
-	json.NewDecoder(r.Body).Decode(&req)
-
-	if req.Feedback == "" {
-		writeJSONErr(w, http.StatusBadRequest, "feedback required when rejecting a draft")
-		return
-	}
-
-	if s.daemon == nil {
-		http.Error(w, `{"error":"daemon not active"}`, http.StatusServiceUnavailable)
-		return
-	}
-
-	if err := s.daemon.TaskStore().Reject(id, req.Feedback); err != nil {
-		writeJSONErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// Save rejection feedback for evolution (negative signal)
-	if task, err := s.daemon.TaskStore().Get(id); err == nil && task != nil {
-		s.daemon.Scheduler().SaveFeedbackToMemory(*task)
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "rejected"})
+	writeJSONErr(w, http.StatusGone, "daemon drafts moved out of memcp")
 }
 
 func writeJSONErr(w http.ResponseWriter, code int, msg string) {
